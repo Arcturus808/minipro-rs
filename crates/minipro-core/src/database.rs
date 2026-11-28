@@ -94,11 +94,21 @@ pub enum DbSource {
     /// decompresses on demand.
     #[cfg(feature = "bundled-db")]
     Embedded(&'static [u8]),
+    /// Base content with the user overlay (`custom-*.xml` in the per-user
+    /// data dir) merged in at load time — see `crate::overlay`. The overlay
+    /// file is re-read on every load so edits take effect without a
+    /// restart; a missing/unreadable/malformed overlay degrades to the
+    /// base content alone.
+    WithOverlay {
+        base: Box<DbSource>,
+        overlay: PathBuf,
+    },
 }
 
 impl DbSource {
     /// Load the full XML text — from disk for `Path`, or gunzipped from the
-    /// embedded copy for `Embedded`.
+    /// embedded copy for `Embedded`. `WithOverlay` returns the base text
+    /// with overlay entries merged in (never fails on overlay problems).
     pub fn load(&self) -> Result<String> {
         match self {
             Self::Path(p) => read_file(p),
@@ -112,7 +122,31 @@ impl DbSource {
                     })?;
                 Ok(s)
             }
+            Self::WithOverlay { base, overlay } => {
+                let base_text = base.load()?;
+                match std::fs::read_to_string(overlay) {
+                    Ok(overlay_text) if !overlay_text.trim().is_empty() => {
+                        Ok(crate::overlay::merge_overlay(&base_text, &overlay_text))
+                    }
+                    _ => Ok(base_text),
+                }
+            }
         }
+    }
+
+    /// Wrap a source with its user overlay if the custom file exists in
+    /// the per-user data dir.
+    fn with_overlay(self, overlay_filename: &str) -> DbSource {
+        if let Some(dir) = user_data_dir() {
+            let p = dir.join(overlay_filename);
+            if p.exists() {
+                return DbSource::WithOverlay {
+                    base: Box::new(self),
+                    overlay: p,
+                };
+            }
+        }
+        self
     }
 }
 
@@ -123,8 +157,10 @@ impl DatabasePaths {
         logicic_override: Option<&Path>,
         algorithms_override: Option<&Path>,
     ) -> Result<Self> {
-        let infoic = resolve_one(INFOIC_FILENAME, infoic_override)?;
-        let logicic = resolve_one(LOGICIC_FILENAME, logicic_override)?;
+        let infoic = resolve_one(INFOIC_FILENAME, infoic_override)?
+            .with_overlay(crate::overlay::CUSTOM_INFOIC_FILENAME);
+        let logicic = resolve_one(LOGICIC_FILENAME, logicic_override)?
+            .with_overlay(crate::overlay::CUSTOM_LOGICIC_FILENAME);
         let algorithms = resolve_optional(ALGORITHMS_FILENAME, algorithms_override);
         Ok(Self {
             infoic,
@@ -337,6 +373,9 @@ pub struct DeviceListItem {
     pub name: String,
     /// Manufacturer string.
     pub manufacturer: String,
+    /// True when the entry comes from the user overlay database
+    /// (`custom-infoic.xml` / `custom-logicic.xml`) rather than the base.
+    pub custom: bool,
 }
 
 /// List all device names matching an optional filter string.
@@ -372,7 +411,7 @@ pub fn list_logic_ics_by_pin_count(
         match reader.read_event_into(&mut buf) {
             Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e)) => {
                 let tag = e.name();
-                if tag.as_ref() == b"manufacturer" {
+                if tag.as_ref() == b"manufacturer" || tag.as_ref() == b"custom" {
                     current_manufacturer = get_attr_str(e, b"name").unwrap_or_default();
                     continue;
                 }
@@ -388,6 +427,7 @@ pub fn list_logic_ics_by_pin_count(
                                 items.push(DeviceListItem {
                                     name: part.to_string(),
                                     manufacturer: current_manufacturer.to_string(),
+                                    custom: is_user_entry(e),
                                 });
                             }
                         }
@@ -482,7 +522,7 @@ pub fn list_devices_by_model(
                     continue;
                 }
 
-                if tag == b"manufacturer" {
+                if tag == b"manufacturer" || tag == b"custom" {
                     current_manufacturer = get_attr_str(e, b"name").unwrap_or_default();
                     continue;
                 }
@@ -507,6 +547,7 @@ pub fn list_devices_by_model(
                                         list.push(DeviceListItem {
                                             name: part.to_string(),
                                             manufacturer: current_manufacturer.clone(),
+                                            custom: is_user_entry(e),
                                         });
                                     }
                                 }
@@ -790,7 +831,7 @@ fn collect_names(
             Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e)) => {
                 let name = e.name();
                 let tag = name.as_ref();
-                if tag == b"manufacturer" {
+                if tag == b"manufacturer" || tag == b"custom" {
                     current_manufacturer = get_attr_str(e, b"name").unwrap_or_default();
                     continue;
                 }
@@ -805,6 +846,7 @@ fn collect_names(
                                 out.push(DeviceListItem {
                                     name: part.to_string(),
                                     manufacturer: current_manufacturer.to_string(),
+                                    custom: is_user_entry(e),
                                 });
                             }
                         }
@@ -855,7 +897,7 @@ fn collect_names_for_model(
                     continue;
                 }
 
-                if tag.as_ref() == b"manufacturer" {
+                if tag.as_ref() == b"manufacturer" || tag.as_ref() == b"custom" {
                     current_manufacturer = get_attr_str(e, b"name").unwrap_or_default();
                     continue;
                 }
@@ -889,6 +931,7 @@ fn collect_names_for_model(
                                 out.push(DeviceListItem {
                                     name: part.to_string(),
                                     manufacturer: current_manufacturer.to_string(),
+                                    custom: is_user_entry(e),
                                 });
                             }
                         }
@@ -958,7 +1001,7 @@ fn collect_by_chip_id(
                     continue;
                 }
 
-                if tag.as_ref() == b"manufacturer" {
+                if tag.as_ref() == b"manufacturer" || tag.as_ref() == b"custom" {
                     current_manufacturer = get_attr_str(e, b"name").unwrap_or_default();
                     continue;
                 }
@@ -1002,6 +1045,7 @@ fn collect_by_chip_id(
                                 out.push(DeviceListItem {
                                     name: part.to_string(),
                                     manufacturer: current_manufacturer.to_string(),
+                                    custom: is_user_entry(e),
                                 });
                             }
                         }
@@ -1498,7 +1542,7 @@ fn parse_ic(
                     continue;
                 }
 
-                if tag.as_ref() == b"manufacturer" {
+                if tag.as_ref() == b"manufacturer" || tag.as_ref() == b"custom" {
                     current_manufacturer = get_attr_str(e, b"name").unwrap_or_default();
                     continue;
                 }
@@ -1759,6 +1803,7 @@ fn build_device(
         i2c_address,
         ovc_level: 0,
         algorithm: None,
+        custom: is_user_entry(e),
     }))
 }
 
@@ -1823,6 +1868,7 @@ fn build_logic_device(e: &BytesStart, name: &str, manufacturer: &str) -> Result<
         i2c_address: 0,
         ovc_level: 0,
         algorithm: None,
+        custom: is_user_entry(e),
     };
 
     // Logic vectors will be loaded separately when executing the test
@@ -1831,6 +1877,13 @@ fn build_logic_device(e: &BytesStart, name: &str, manufacturer: &str) -> Result<
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
+
+/// True when the `<ic>` element carries the overlay merge's provenance
+/// marker (`x-user="1"`) — i.e. the entry came from the user's
+/// `custom-*.xml` overlay rather than the vendor/bundled database.
+fn is_user_entry(e: &BytesStart) -> bool {
+    get_attr_str(e, b"x-user").is_some()
+}
 
 fn get_attr_str(e: &BytesStart, key: &[u8]) -> Option<String> {
     e.attributes()
@@ -2506,5 +2559,156 @@ mod tests {
         let dev = find_device(&paths, "NANDSIZED", ProgrammerModel::T48).unwrap();
         assert_eq!(dev.code_memory_size, 0x840_0000);
         assert_eq!(dev.pages_per_block, 0x40);
+    }
+}
+
+/// Validate the user overlay files against the current base databases.
+///
+/// Returns donor-integrity warnings (missing donors, pin_map drift after
+/// vendor database updates) for every custom entry that references a
+/// donor. Empty when no overlay exists or everything is consistent.
+pub fn validate_overlays(paths: &DatabasePaths) -> Result<Vec<crate::overlay::OverlayWarning>> {
+    let mut out = Vec::new();
+    for src in [&paths.infoic, &paths.logicic] {
+        if let DbSource::WithOverlay { base, overlay } = src {
+            if let Ok(overlay_text) = std::fs::read_to_string(overlay) {
+                if overlay_text.trim().is_empty() {
+                    continue;
+                }
+                out.extend(crate::overlay::validate_overlay(
+                    &base.load()?,
+                    &overlay_text,
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Filesystem path of a user overlay file in the per-user data dir,
+/// whether or not it exists yet — the write path's target. `None` when
+/// no per-user data dir is available on this platform.
+pub fn overlay_file_path(filename: &str) -> Option<PathBuf> {
+    user_data_dir().map(|d| d.join(filename))
+}
+
+#[cfg(test)]
+mod overlay_integration_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// Minimal but schema-realistic INFOIC2PLUS database: pin_map flags in
+    /// the maps section are required for `device_matches_model` to pass.
+    const BASE: &str = r#"<?xml version="1.0"?>
+<infoic version="1.0">
+  <database type="INFOIC2PLUS">
+    <manufacturer name="WINBOND">
+      <ic name="W25Q32BV" type="1" protocol_id="0x03" variant="0x00" read_buffer_size="0x00" write_buffer_size="0x100" code_memory_size="0x00400000" data_memory_size="0x00" data_memory2_size="0x00" chip_id="0xef4016" section_id="0x00" chip_info="0x00" pin_map="0x00" opts="0x00" voltages="0x9310" pulse_delay="0x64" />
+    </manufacturer>
+  </database>
+  <maps>
+    <map index="0" t56="1" t76="1" tl866ii="1" t48="1" />
+  </maps>
+</infoic>"#;
+
+    const OVERLAY: &str = r#"<?xml version="1.0"?>
+<infoic>
+  <database type="INFOIC2PLUS">
+    <custom name="XMC">
+      <ic name="XM25QH32B" type="1" protocol_id="0x03" variant="0x00" read_buffer_size="0x00" write_buffer_size="0x100" code_memory_size="0x00400000" data_memory_size="0x00" data_memory2_size="0x00" chip_id="0x000000" section_id="0x00" chip_info="0x00" pin_map="0x00" opts="0x00" voltages="0x9310" pulse_delay="0x64" x-donor="W25Q32BV" />
+    </custom>
+  </database>
+</infoic>"#;
+
+    fn merged() -> String {
+        crate::overlay::merge_overlay(BASE, OVERLAY)
+    }
+
+    #[test]
+    fn custom_entry_parses_with_provenance_and_manufacturer() {
+        let xml = merged();
+        let dev = parse_ic(
+            &xml,
+            "XM25QH32B",
+            ProgrammerModel::T48,
+            false,
+            &HashMap::new(),
+        )
+        .unwrap()
+        .expect("custom entry should resolve");
+        assert!(dev.custom, "provenance flag must be set");
+        assert!(!dev.name.is_empty());
+        assert_eq!(
+            dev.manufacturer, "XMC",
+            "custom group name is the display manufacturer"
+        );
+    }
+
+    #[test]
+    fn base_entry_has_no_provenance_flag() {
+        let xml = merged();
+        let dev = parse_ic(
+            &xml,
+            "W25Q32BV",
+            ProgrammerModel::T48,
+            false,
+            &HashMap::new(),
+        )
+        .unwrap()
+        .expect("base entry should resolve");
+        assert!(!dev.custom);
+        assert_eq!(dev.manufacturer, "WINBOND");
+    }
+
+    #[test]
+    fn custom_entry_wins_name_collision() {
+        // Overlay entry shadowing a base name: first match wins, flagged.
+        let shadow = OVERLAY.replace("XM25QH32B", "W25Q32BV");
+        let xml = crate::overlay::merge_overlay(BASE, &shadow);
+        let dev = parse_ic(
+            &xml,
+            "W25Q32BV",
+            ProgrammerModel::T48,
+            false,
+            &HashMap::new(),
+        )
+        .unwrap()
+        .expect("shadowed lookup should resolve");
+        assert!(dev.custom, "overlay entry must shadow the base entry");
+        assert_eq!(dev.manufacturer, "XMC");
+    }
+
+    #[test]
+    fn shadowed_name_lists_once_and_flagged_custom() {
+        // End-to-end through the listing machinery: write the merged text
+        // to a temp file, load via DbSource::Path, collect names.
+        let shadow = OVERLAY.replace("XM25QH32B", "W25Q32BV");
+        let xml = crate::overlay::merge_overlay(BASE, &shadow);
+        let dir = std::env::temp_dir().join(format!("mp-overlay-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("infoic.xml");
+        std::fs::write(&file, xml).unwrap();
+
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        collect_names_for_model(
+            &DbSource::Path(file.clone()),
+            None,
+            ProgrammerModel::T48,
+            &mut out,
+            &mut seen,
+        )
+        .unwrap();
+        std::fs::remove_file(&file).ok();
+        std::fs::remove_dir(&dir).ok();
+
+        let hits: Vec<_> = out.iter().filter(|i| i.name == "W25Q32BV").collect();
+        assert_eq!(
+            hits.len(),
+            1,
+            "shadowed base entry must not double-list: {out:?}"
+        );
+        assert!(hits[0].custom, "the surviving entry is the custom one");
+        assert_eq!(hits[0].manufacturer, "XMC");
     }
 }

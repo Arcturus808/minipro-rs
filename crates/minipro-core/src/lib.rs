@@ -49,6 +49,7 @@ pub mod handle;
 pub mod health;
 pub mod icsp;
 pub mod operations;
+pub mod overlay;
 pub mod prefs;
 pub mod prom;
 pub mod protocol;
