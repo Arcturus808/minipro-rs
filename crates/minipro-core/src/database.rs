@@ -97,8 +97,9 @@ pub enum DbSource {
     /// Base content with the user overlay (`custom-*.xml` in the per-user
     /// data dir) merged in at load time — see `crate::overlay`. The overlay
     /// file is re-read on every load so edits take effect without a
-    /// restart; a missing/unreadable/malformed overlay degrades to the
-    /// base content alone.
+    /// restart; a missing/unreadable/empty overlay degrades to the base
+    /// content alone, while a malformed overlay contributes only the entries
+    /// the tolerant parser can read before the corruption.
     WithOverlay {
         base: Box<DbSource>,
         overlay: PathBuf,
@@ -134,19 +135,44 @@ impl DbSource {
         }
     }
 
-    /// Wrap a source with its user overlay if the custom file exists in
-    /// the per-user data dir.
-    fn with_overlay(self, overlay_filename: &str) -> DbSource {
+    /// Wrap a source with its user overlay path in the per-user data dir.
+    ///
+    /// The wrapper is installed even when the file does not exist yet:
+    /// [`DbSource::load`] treats a missing overlay as the base alone, and
+    /// installing the path up front means an overlay created after database
+    /// resolution is picked up on the next load without rebuilding the
+    /// [`DatabasePaths`] value. Calling this on an already-wrapped source
+    /// collapses back to the underlying base first, so rewrapping is safe.
+    pub fn with_overlay(self, overlay_filename: &str) -> DbSource {
+        let base = match self {
+            DbSource::WithOverlay { base, .. } => *base,
+            other => other,
+        };
         if let Some(dir) = user_data_dir() {
-            let p = dir.join(overlay_filename);
-            if p.exists() {
-                return DbSource::WithOverlay {
-                    base: Box::new(self),
-                    overlay: p,
-                };
-            }
+            return DbSource::WithOverlay {
+                base: Box::new(base),
+                overlay: dir.join(overlay_filename),
+            };
         }
-        self
+        base
+    }
+
+    /// The underlying base source, stripping overlay wrappers. The base is
+    /// what donor cloning and overlay validation must scan — scanning the
+    /// merged view would let custom entries become their own donors.
+    pub fn base_source(&self) -> &DbSource {
+        match self {
+            DbSource::WithOverlay { base, .. } => base.base_source(),
+            other => other,
+        }
+    }
+
+    /// The overlay file this source merges at load time, when wrapped.
+    pub fn overlay_path(&self) -> Option<&Path> {
+        match self {
+            DbSource::WithOverlay { overlay, .. } => Some(overlay),
+            _ => None,
+        }
     }
 }
 
@@ -2710,5 +2736,52 @@ mod overlay_integration_tests {
         );
         assert!(hits[0].custom, "the surviving entry is the custom one");
         assert_eq!(hits[0].manufacturer, "XMC");
+    }
+
+    #[test]
+    fn overlay_source_lists_and_resolves_custom_entry_end_to_end() {
+        // This mirrors the exact public paths used by the CLI and TUI:
+        // `DbSource::WithOverlay::load` → `list_devices_for_model` for the
+        // device list, then `find_device` when the user selects a row.
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("mp-overlay-e2e-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let infoic = dir.join("infoic.xml");
+        let overlay = dir.join("custom-infoic.xml");
+        let logicic = dir.join("logicic.xml");
+        std::fs::write(&infoic, BASE).unwrap();
+        std::fs::write(&overlay, OVERLAY).unwrap();
+        std::fs::write(
+            &logicic,
+            r#"<?xml version="1.0"?><logicic><database type="LOGIC"></database></logicic>"#,
+        )
+        .unwrap();
+
+        let paths = DatabasePaths {
+            infoic: DbSource::WithOverlay {
+                base: Box::new(DbSource::Path(infoic.clone())),
+                overlay: overlay.clone(),
+            },
+            logicic: DbSource::Path(logicic.clone()),
+            algorithms: None,
+        };
+
+        let items = list_devices_for_model(&paths, Some("XM25"), ProgrammerModel::T48).unwrap();
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].name, "XM25QH32B");
+        assert!(items[0].custom);
+
+        let dev = find_device(&paths, "XM25QH32B", ProgrammerModel::T48).unwrap();
+        assert!(dev.custom);
+        assert_eq!(dev.manufacturer, "XMC");
+
+        std::fs::remove_file(&infoic).ok();
+        std::fs::remove_file(&overlay).ok();
+        std::fs::remove_file(&logicic).ok();
+        std::fs::remove_dir(&dir).ok();
     }
 }

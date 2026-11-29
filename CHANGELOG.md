@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- **User-defined chip overlay database foundation** — `custom-infoic.xml` and `custom-logicic.xml` in the per-user data directory now merge over the active base database at load time, so user entries are available to the CLI, TUI, and GUI without copying or replacing the multi-megabyte vendor XML files. Overlay entries win name collisions (enabling deliberate overrides) and carry provenance for upcoming UI badges. Core clone/update/delete write plans preserve unknown donor attributes, validate aliases and donor pin-routing drift, write atomically, and back up malformed hand-edited overlays before modification; the Tauri backend now exposes entry listing, donor ranking, dry-run validation, and CRUD commands for the upcoming custom-chip editor. Hand-authored overlay entries already resolve in the CLI/TUI; the visual editor arrives in a later milestone.
+
 ## [0.15.0] - 2026-11-25
 
 ### Added

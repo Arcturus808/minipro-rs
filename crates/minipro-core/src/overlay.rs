@@ -13,7 +13,7 @@
 //! devices) inside `<database type>` sections, so it stays hand-editable
 //! and paste-compatible with a full `infoic.xml` in both directions.
 
-use quick_xml::{events::Event, Reader};
+use quick_xml::{events::Event, Reader, XmlVersion};
 
 pub const CUSTOM_INFOIC_FILENAME: &str = "custom-infoic.xml";
 pub const CUSTOM_LOGICIC_FILENAME: &str = "custom-logicic.xml";
@@ -56,7 +56,7 @@ pub fn merge_overlay(base: &str, overlay: &str) -> String {
                         .attributes()
                         .filter_map(|a| a.ok())
                         .find(|a| a.key.as_ref() == b"type")
-                        .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+                        .and_then(|a| attr_value(&a))
                         .unwrap_or_default();
                     insertion_points.push((reader.buffer_position() as usize, section));
                 }
@@ -121,7 +121,7 @@ fn extract_ics(xml: &str) -> Vec<ExtractedIc> {
         e.attributes()
             .filter_map(|a| a.ok())
             .find(|a| a.key.as_ref() == key)
-            .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+            .and_then(|a| attr_value(&a))
             .unwrap_or_default()
     }
 
@@ -206,21 +206,29 @@ fn extract_ics(xml: &str) -> Vec<ExtractedIc> {
 }
 
 /// Insert `x-user="1"` into the opening tag of an `<ic>` span — before
-/// `/>` for empty elements, before the first `>` otherwise. Assumes no
-/// attribute value contains a literal `>` (true for the numeric/name
-/// attributes of `<ic>` entries).
+/// `/>` for empty elements, before the opening tag's closing `>` otherwise.
+/// The tag end comes from quick-xml rather than a string search: `>` is legal
+/// inside an XML attribute value and must not be mistaken for the tag end.
 fn inject_x_user(span: &str) -> String {
-    match span.find('>') {
-        Some(gt) => {
-            let insert_at = if gt > 0 && span.as_bytes()[gt - 1] == b'/' {
-                gt - 1
-            } else {
-                gt
-            };
-            format!("{} x-user=\"1\"{}", &span[..insert_at], &span[insert_at..])
-        }
-        None => span.to_string(),
+    if span_attr(span, b"x-user").is_some() {
+        return span.to_string();
     }
+    let mut reader = Reader::from_str(span);
+    let mut buf = Vec::new();
+    let tag_end = match reader.read_event_into(&mut buf) {
+        Ok(Event::Start(_)) | Ok(Event::Empty(_)) => reader.buffer_position() as usize,
+        _ => return span.to_string(),
+    };
+    if tag_end == 0 || tag_end > span.len() || span.as_bytes()[tag_end - 1] != b'>' {
+        return span.to_string();
+    }
+    let gt = tag_end - 1;
+    let insert_at = if gt > 0 && span.as_bytes()[gt - 1] == b'/' {
+        gt - 1
+    } else {
+        gt
+    };
+    format!("{} x-user=\"1\"{}", &span[..insert_at], &span[insert_at..])
 }
 
 /// Escape the few characters that may legally need it in an attribute
@@ -230,6 +238,18 @@ fn xml_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// Decode an attribute value using XML's attribute-value normalization.
+///
+/// quick-xml exposes the raw byte representation in `Attribute::value`; using
+/// that directly makes `&amp;` come back out as `&amp;amp;` when an entry is
+/// rebuilt. Database XML is UTF-8, so the non-decoding normalized-value API
+/// is sufficient here (and avoids quick-xml's deprecated compatibility shim).
+fn attr_value(attr: &quick_xml::events::attributes::Attribute<'_>) -> Option<String> {
+    attr.normalized_value(XmlVersion::Implicit1_0)
+        .ok()
+        .map(|v| v.into_owned())
 }
 
 #[cfg(test)]
@@ -309,6 +329,16 @@ mod tests {
             inject_x_user("<ic name=\"A\">\n</ic>"),
             "<ic name=\"A\" x-user=\"1\">\n</ic>"
         );
+        assert_eq!(
+            inject_x_user("<ic name=\"A\" x-user=\"1\"/>"),
+            "<ic name=\"A\" x-user=\"1\"/>",
+            "hand-authored/copy-pasted entries must not gain a duplicate attribute"
+        );
+        assert_eq!(
+            inject_x_user("<ic name=\"A\" note=\"1 > 0\"/>"),
+            "<ic name=\"A\" note=\"1 > 0\" x-user=\"1\"/>",
+            "a literal > inside a quoted attribute is not the tag end"
+        );
     }
 }
 
@@ -375,7 +405,12 @@ pub fn validate_overlay(base: &str, overlay: &str) -> Vec<OverlayWarning> {
                 entry: name.clone(),
                 donor: donor.clone(),
             }),
-            Some(donor_pin_map) if donor_pin_map != entry_pin_map => {
+            Some(donor_pin_map)
+                if match (parse_xml_u32(&donor_pin_map), parse_xml_u32(&entry_pin_map)) {
+                    (Some(donor), Some(entry)) => donor != entry,
+                    _ => donor_pin_map != entry_pin_map,
+                } =>
+            {
                 warnings.push(OverlayWarning::DonorPinMapDrift {
                     entry: name.clone(),
                     donor: donor.clone(),
@@ -399,7 +434,7 @@ fn span_attr(span: &str, key: &[u8]) -> Option<String> {
             .attributes()
             .filter_map(|a| a.ok())
             .find(|a| a.key.as_ref() == key)
-            .and_then(|a| String::from_utf8(a.value.to_vec()).ok());
+            .and_then(|a| attr_value(&a));
     }
     None
 }
@@ -419,7 +454,7 @@ fn find_ic_pin_map(base: &str, section: &str, name: &str) -> Option<String> {
                         .attributes()
                         .filter_map(|a| a.ok())
                         .find(|a| a.key.as_ref() == b"type")
-                        .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+                        .and_then(|a| attr_value(&a))
                         .map(|t| t.eq_ignore_ascii_case(section))
                         .unwrap_or(false);
                 }
@@ -428,7 +463,7 @@ fn find_ic_pin_map(base: &str, section: &str, name: &str) -> Option<String> {
                         e.attributes()
                             .filter_map(|a| a.ok())
                             .find(|a| a.key.as_ref() == key)
-                            .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+                            .and_then(|a| attr_value(&a))
                     };
                     if let Some(raw) = get(b"name") {
                         let hit = raw
@@ -529,6 +564,22 @@ mod validation_tests {
     }
 
     #[test]
+    fn validate_pin_map_comparison_is_numeric_not_textual() {
+        let overlay = r#"<?xml version="1.0"?>
+<infoic>
+  <database type="INFOIC2PLUS">
+    <custom name="XMC">
+      <ic name="XM25QH32B" pin_map="0x00000009" x-donor="W25Q32BV" />
+    </custom>
+  </database>
+</infoic>"#;
+        assert!(
+            validate_overlay(BASE, overlay).is_empty(),
+            "0x09 and 0x00000009 are the same pin-map index"
+        );
+    }
+
+    #[test]
     fn validate_entries_without_donor_skipped() {
         let overlay = r#"<infoic>
   <database type="INFOIC2PLUS">
@@ -555,18 +606,19 @@ fn parse_span(span: &str) -> Option<SpanParts> {
     let mut reader = Reader::from_str(span);
     reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
-    let (attrs, self_closing) = match reader.read_event_into(&mut buf) {
+    let (attrs, self_closing, open_end) = match reader.read_event_into(&mut buf) {
         Ok(Event::Start(ref e)) => (
             e.attributes()
                 .filter_map(|a| a.ok())
                 .filter_map(|a| {
                     Some((
                         String::from_utf8(a.key.as_ref().to_vec()).ok()?,
-                        String::from_utf8(a.value.to_vec()).ok()?,
+                        attr_value(&a)?,
                     ))
                 })
                 .collect::<Vec<_>>(),
             false,
+            reader.buffer_position() as usize,
         ),
         Ok(Event::Empty(ref e)) => (
             e.attributes()
@@ -574,19 +626,37 @@ fn parse_span(span: &str) -> Option<SpanParts> {
                 .filter_map(|a| {
                     Some((
                         String::from_utf8(a.key.as_ref().to_vec()).ok()?,
-                        String::from_utf8(a.value.to_vec()).ok()?,
+                        attr_value(&a)?,
                     ))
                 })
                 .collect::<Vec<_>>(),
             true,
+            reader.buffer_position() as usize,
         ),
         _ => return None,
     };
     let body = if self_closing {
         String::new()
     } else {
-        match (span.find('>'), span.rfind("</ic>")) {
-            (Some(open), Some(close)) if close > open => span[open + 1..close].to_string(),
+        // Tag-end positions must come from the parser: `>` is legal inside
+        // quoted attribute values, so string searching can truncate the body.
+        let mut close_start = None;
+        loop {
+            match reader.read_event_into(&mut buf) {
+                Ok(Event::End(ref e)) if e.name().as_ref() == b"ic" => {
+                    let close_end = reader.buffer_position() as usize;
+                    close_start = span.get(..close_end).and_then(|s| s.rfind("</"));
+                    break;
+                }
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
+            buf.clear();
+        }
+        match close_start {
+            Some(close) if close > open_end && close <= span.len() => {
+                span[open_end..close].to_string()
+            }
             _ => String::new(),
         }
     };
@@ -657,7 +727,7 @@ pub fn extract_donor_span(base: &str, section: &str, donor_name: &str) -> Option
                         .attributes()
                         .filter_map(|a| a.ok())
                         .find(|a| a.key.as_ref() == b"type")
-                        .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+                        .and_then(|a| attr_value(&a))
                         .map(|t| t.eq_ignore_ascii_case(section))
                         .unwrap_or(false);
                     Ev::Skip
@@ -667,7 +737,7 @@ pub fn extract_donor_span(base: &str, section: &str, donor_name: &str) -> Option
                         .attributes()
                         .filter_map(|a| a.ok())
                         .find(|a| a.key.as_ref() == b"name")
-                        .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+                        .and_then(|a| attr_value(&a))
                         .unwrap_or_default();
                     Ev::Skip
                 }
@@ -683,7 +753,7 @@ pub fn extract_donor_span(base: &str, section: &str, donor_name: &str) -> Option
                         .attributes()
                         .filter_map(|a| a.ok())
                         .find(|a| a.key.as_ref() == b"type")
-                        .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+                        .and_then(|a| attr_value(&a))
                         .map(|t| t.eq_ignore_ascii_case(section))
                         .unwrap_or(false);
                     Ev::Skip
@@ -693,7 +763,7 @@ pub fn extract_donor_span(base: &str, section: &str, donor_name: &str) -> Option
                         .attributes()
                         .filter_map(|a| a.ok())
                         .find(|a| a.key.as_ref() == b"name")
-                        .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+                        .and_then(|a| attr_value(&a))
                         .unwrap_or_default();
                     Ev::Skip
                 }
@@ -756,7 +826,7 @@ fn name_matches(e: &quick_xml::events::BytesStart, donor_name: &str) -> bool {
     e.attributes()
         .filter_map(|a| a.ok())
         .find(|a| a.key.as_ref() == b"name")
-        .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+        .and_then(|a| attr_value(&a))
         .map(|raw| {
             raw.split(',')
                 .map(|s| s.trim())
@@ -776,6 +846,10 @@ pub struct CustomEntry {
     pub name: String,
     /// Donor the entry was cloned from, when recorded.
     pub donor: Option<String>,
+    /// User note captured at clone/edit time, when present.
+    pub note: Option<String>,
+    /// Expected chip ID as stored in the XML attribute, when present.
+    pub chip_id: Option<String>,
     /// Raw `<ic>` span — the source of truth for round-tripping.
     pub span: String,
 }
@@ -792,10 +866,38 @@ pub fn list_entries(overlay: &str) -> Vec<CustomEntry> {
                 group: e.group,
                 name: primary,
                 donor: span_attr(&e.span, b"x-donor"),
+                note: span_attr(&e.span, b"note"),
+                chip_id: span_attr(&e.span, b"chip_id"),
                 span: e.span,
             })
         })
         .collect()
+}
+
+/// If the XML tag ending at `end_pos` is self-closing, return its byte
+/// range. Attribute values cannot contain a literal `<`, so the last `<`
+/// before the end position is the start of this tag.
+fn empty_tag_range(text: &str, end_pos: usize) -> Option<(usize, usize)> {
+    let start = text.get(..end_pos)?.rfind('<')?;
+    let tag = text.get(start..end_pos)?;
+    let before_gt = tag.strip_suffix('>')?;
+    before_gt
+        .trim_end()
+        .ends_with('/')
+        .then_some((start, end_pos))
+}
+
+/// The open-tag form and line indentation used when expanding a
+/// self-closing container element.
+fn empty_tag_expansion_parts(text: &str, start: usize, end: usize) -> Option<(String, String)> {
+    let tag = text.get(start..end)?;
+    let before_gt = tag.strip_suffix('>')?;
+    let slash = before_gt.rfind('/')?;
+    let open = format!("{}>", before_gt[..slash].trim_end());
+    let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let prefix = &text[line_start..start];
+    let indent = if prefix.trim().is_empty() { prefix } else { "" };
+    Some((open, indent.to_string()))
 }
 
 /// Insert an `<ic>` span into overlay XML text under the given section
@@ -816,7 +918,7 @@ pub fn insert_entry(overlay: &str, section: &str, group: &str, span: &str) -> St
                         .attributes()
                         .filter_map(|a| a.ok())
                         .find(|a| a.key.as_ref() == b"type")
-                        .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+                        .and_then(|a| attr_value(&a))
                         .unwrap_or_default();
                 }
                 b"custom" | b"manufacturer" if cur_section.eq_ignore_ascii_case(section) => {
@@ -824,10 +926,32 @@ pub fn insert_entry(overlay: &str, section: &str, group: &str, span: &str) -> St
                         .attributes()
                         .filter_map(|a| a.ok())
                         .find(|a| a.key.as_ref() == b"name")
-                        .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+                        .and_then(|a| attr_value(&a))
                         .unwrap_or_default();
                     if name.eq_ignore_ascii_case(group) {
                         let pos = reader.buffer_position() as usize;
+                        if let Some((start, end)) = empty_tag_range(overlay, pos) {
+                            // A hand-authored empty `<custom .../>` cannot
+                            // receive children by insertion after the tag —
+                            // expand it into open/close form first so the
+                            // overlay keeps the schema's group hierarchy.
+                            if let Some((open, indent)) =
+                                empty_tag_expansion_parts(overlay, start, end)
+                            {
+                                let close_tag = if e.name().as_ref() == b"custom" {
+                                    "custom"
+                                } else {
+                                    "manufacturer"
+                                };
+                                let replacement = format!(
+                                    "{open}\n{indent}  {}\n{indent}</{close_tag}>",
+                                    span.trim()
+                                );
+                                let mut out = overlay.to_string();
+                                out.replace_range(start..end, &replacement);
+                                return out;
+                            }
+                        }
                         let insertion = format!("\n      {}", span.trim());
                         let mut out = overlay.to_string();
                         out.insert_str(pos, &insertion);
@@ -855,10 +979,24 @@ pub fn insert_entry(overlay: &str, section: &str, group: &str, span: &str) -> St
                         .attributes()
                         .filter_map(|a| a.ok())
                         .find(|a| a.key.as_ref() == b"type")
-                        .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+                        .and_then(|a| attr_value(&a))
                         .unwrap_or_default();
                     if ty.eq_ignore_ascii_case(section) {
                         let pos = reader.buffer_position() as usize;
+                        if let Some((start, end)) = empty_tag_range(overlay, pos) {
+                            if let Some((open, indent)) =
+                                empty_tag_expansion_parts(overlay, start, end)
+                            {
+                                let replacement = format!(
+                                    "{open}\n{indent}  <custom name=\"{}\">\n{indent}    {}\n{indent}  </custom>\n{indent}</database>",
+                                    xml_escape(group),
+                                    span.trim()
+                                );
+                                let mut out = overlay.to_string();
+                                out.replace_range(start..end, &replacement);
+                                return out;
+                            }
+                        }
                         let block = format!(
                             "\n    <custom name=\"{}\">\n      {}\n    </custom>\n",
                             xml_escape(group),
@@ -889,7 +1027,42 @@ pub fn insert_entry(overlay: &str, section: &str, group: &str, span: &str) -> St
         xml_escape(group),
         span.trim()
     );
-    overlay.replace(root_close, &format!("{block}{root_close}"))
+    let Some(pos) = overlay.rfind(root_close) else {
+        return overlay.to_string();
+    };
+    let mut out = overlay.to_string();
+    out.insert_str(pos, &block);
+    out
+}
+
+/// Bounds for removing an XML element without disturbing other markup on
+/// the same line. When the element occupies a whole line, its indentation
+/// and newline are swallowed too; when hand-authored XML packs several
+/// elements onto one line, only the exact element range is removed.
+fn element_removal_bounds(text: &str, start: usize, end: usize) -> (usize, usize) {
+    let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let newline = text[end..].find('\n').map(|i| end + i);
+    let line_content_end = newline.unwrap_or(text.len());
+    let line_end = newline.map(|i| i + 1).unwrap_or(text.len());
+    if text[line_start..start].trim().is_empty() && text[end..line_content_end].trim().is_empty() {
+        (line_start, line_end)
+    } else {
+        (start, end)
+    }
+}
+
+/// Remove one exact raw `<ic>` span from overlay text. Returns
+/// (updated_text, removed). Empty `<custom>` groups left behind are dropped.
+fn remove_exact_span(overlay: &str, span: &str) -> (String, bool) {
+    let Some(pos) = overlay.find(span) else {
+        return (overlay.to_string(), false);
+    };
+    let mut out = overlay.to_string();
+    let (start, end) = element_removal_bounds(&out, pos, pos + span.len());
+    out.replace_range(start..end, "");
+
+    drop_empty_custom_groups(&mut out);
+    (out, true)
 }
 
 /// Remove the entry whose name list contains `name` (case-insensitive)
@@ -910,22 +1083,7 @@ pub fn remove_entry(overlay: &str, name: &str) -> (String, bool) {
     let Some(victim) = victim else {
         return (overlay.to_string(), false);
     };
-    let Some(pos) = overlay.find(&victim.span) else {
-        return (overlay.to_string(), false);
-    };
-    let mut out = overlay.to_string();
-    // Extend backwards/forwards to swallow the line's indentation and
-    // trailing newline so no blank line remains.
-    let line_start = out[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
-    let span_end = pos + victim.span.len();
-    let line_end = out[span_end..]
-        .find('\n')
-        .map(|i| span_end + i + 1)
-        .unwrap_or(span_end);
-    out.replace_range(line_start..line_end, "");
-
-    drop_empty_custom_groups(&mut out);
-    (out, true)
+    remove_exact_span(overlay, &victim.span)
 }
 
 /// Drop `<custom>` groups whose content is whitespace-only.
@@ -955,13 +1113,9 @@ fn drop_empty_custom_groups(text: &mut String) {
                             let close_start = close_end - "</custom>".len();
                             if text[open_end..close_start].trim().is_empty() {
                                 if let Some(open_start) = text[..open_end].rfind("<custom") {
-                                    // Swallow trailing newline after the close tag too.
-                                    let swallow_end = if text[close_end..].starts_with('\n') {
-                                        close_end + 1
-                                    } else {
-                                        close_end
-                                    };
-                                    text.replace_range(open_start..swallow_end, "");
+                                    let (start, end) =
+                                        element_removal_bounds(text, open_start, close_end);
+                                    text.replace_range(start..end, "");
                                     changed = true;
                                     break;
                                 }
@@ -1017,18 +1171,26 @@ pub fn skeleton(is_logic: bool) -> &'static str {
 /// Atomically write overlay text to `path` (tmp file + rename — the same
 /// invariant `prefs::save_favorites` uses).
 pub fn write_overlay_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let tmp = path.with_extension("xml.tmp");
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
-/// Read the overlay file at `path`, treating a missing file as the empty
-/// skeleton (never an error — the write path creates on demand).
-pub fn read_overlay_or_skeleton(path: &Path, is_logic: bool) -> String {
+/// Read the overlay file at `path`, treating a missing or whitespace-empty
+/// file as the empty skeleton (the write path creates on demand). Real I/O
+/// errors are reported rather than silently replaced — mistaking an
+/// unreadable populated overlay for an empty one could destroy user entries
+/// on the next save.
+pub fn read_overlay_or_skeleton(path: &Path, is_logic: bool) -> std::io::Result<String> {
     match std::fs::read_to_string(path) {
-        Ok(t) if !t.trim().is_empty() => t,
-        _ => skeleton(is_logic).to_string(),
+        Ok(t) if !t.trim().is_empty() => Ok(t),
+        Ok(_) => Ok(skeleton(is_logic).to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(skeleton(is_logic).to_string()),
+        Err(e) => Err(e),
     }
 }
 
@@ -1134,6 +1296,858 @@ pub fn rank_donors(query: &str, candidates: &[String]) -> Vec<(String, u32)> {
     scored
 }
 
+// ── High-level custom-chip management ────────────────────────────────────────
+
+/// Memory-device database sections custom chip entries can target. `LOGIC`
+/// is deliberately excluded: logic-vector editing is a separate feature,
+/// though hand-authored logic overlays already merge through the same path.
+pub const INFOIC_SECTIONS: [&str; 3] = ["INFOIC", "INFOIC2PLUS", "INFOICT76"];
+
+fn canonical_section(section: &str) -> Option<&'static str> {
+    INFOIC_SECTIONS
+        .iter()
+        .copied()
+        .find(|s| s.eq_ignore_ascii_case(section.trim()))
+}
+
+fn section_order(section: &str) -> usize {
+    INFOIC_SECTIONS
+        .iter()
+        .position(|s| s.eq_ignore_ascii_case(section))
+        .unwrap_or(INFOIC_SECTIONS.len())
+}
+
+/// Parse the decimal/hex integer format used by every numeric XML attribute.
+fn parse_xml_u32(value: &str) -> Option<u32> {
+    let value = value.trim();
+    if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        value.parse::<u32>().ok()
+    }
+}
+
+fn normalized_xml_u32(value: &str) -> Option<String> {
+    parse_xml_u32(value).map(|v| format!("0x{v:08x}"))
+}
+
+/// Structural summary of a donor entry in one database section — enough for
+/// a picker row and the editor's computed configuration summary without
+/// exposing XML details to the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DonorSectionInfo {
+    pub section: String,
+    /// Manufacturer group the donor entry belongs to in this section.
+    pub group: String,
+    pub chip_type: u32,
+    pub protocol_id: u32,
+    pub pin_map: u32,
+    pub pin_count: u8,
+    pub code_memory_size: u32,
+    pub data_memory_size: u32,
+    pub voltages: u32,
+    pub pulse_delay: u32,
+}
+
+/// A ranked donor candidate. `name` is the individual alias that matched the
+/// query; `sections` records every memory-database section where that alias
+/// resolves, first entry wins within a section exactly as normal lookup does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RankedDonor {
+    pub name: String,
+    pub manufacturer: String,
+    pub score: u32,
+    pub sections: Vec<DonorSectionInfo>,
+}
+
+struct BaseIcRow {
+    section: String,
+    group: String,
+    names: Vec<String>,
+    info: DonorSectionInfo,
+}
+
+fn scan_base_rows(base: &str) -> Vec<BaseIcRow> {
+    let mut out = Vec::new();
+    let mut reader = Reader::from_str(base);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut section = String::new();
+    let mut group = String::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => match e.name().as_ref() {
+                b"database" => {
+                    section = e
+                        .attributes()
+                        .filter_map(|a| a.ok())
+                        .find(|a| a.key.as_ref() == b"type")
+                        .and_then(|a| attr_value(&a))
+                        .unwrap_or_default();
+                }
+                b"manufacturer" | b"custom" => {
+                    group = e
+                        .attributes()
+                        .filter_map(|a| a.ok())
+                        .find(|a| a.key.as_ref() == b"name")
+                        .and_then(|a| attr_value(&a))
+                        .unwrap_or_default();
+                }
+                b"ic" if !section.is_empty() => {
+                    let mut name_attr = None;
+                    let mut chip_type = 0;
+                    let mut protocol_id = 0;
+                    let mut pin_map = 0;
+                    let mut package_details = 0;
+                    let mut code_memory_size = 0;
+                    let mut data_memory_size = 0;
+                    let mut voltages = 0;
+                    let mut pulse_delay = 0;
+                    for attr in e.attributes().filter_map(|a| a.ok()) {
+                        let value = attr_value(&attr).unwrap_or_default();
+                        match attr.key.as_ref() {
+                            b"name" => name_attr = Some(value),
+                            b"type" => chip_type = parse_xml_u32(&value).unwrap_or(0),
+                            b"protocol_id" => protocol_id = parse_xml_u32(&value).unwrap_or(0),
+                            b"pin_map" => pin_map = parse_xml_u32(&value).unwrap_or(0),
+                            b"package_details" => {
+                                package_details = parse_xml_u32(&value).unwrap_or(0)
+                            }
+                            b"code_memory_size" => {
+                                code_memory_size = parse_xml_u32(&value).unwrap_or(0)
+                            }
+                            b"data_memory_size" => {
+                                data_memory_size = parse_xml_u32(&value).unwrap_or(0)
+                            }
+                            b"voltages" => voltages = parse_xml_u32(&value).unwrap_or(0),
+                            b"pulse_delay" => pulse_delay = parse_xml_u32(&value).unwrap_or(0),
+                            _ => {}
+                        }
+                    }
+                    if let Some(raw_names) = name_attr {
+                        let names: Vec<String> = raw_names
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if !names.is_empty() {
+                            let package = crate::device::PackageDetails::from_raw(package_details);
+                            out.push(BaseIcRow {
+                                section: section.clone(),
+                                group: group.clone(),
+                                names,
+                                info: DonorSectionInfo {
+                                    section: section.clone(),
+                                    group: group.clone(),
+                                    chip_type,
+                                    protocol_id,
+                                    pin_map,
+                                    pin_count: package.pin_count,
+                                    code_memory_size,
+                                    data_memory_size,
+                                    voltages,
+                                    pulse_delay,
+                                },
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+/// Rank donor candidates from the base `infoic` text, grouped by alias.
+///
+/// This is the backend form of the editor's donor picker: scoring uses the
+/// same family/capacity/package heuristics as [`rank_donors`], while the
+/// result carries per-section structure so the caller does not need to scan
+/// the 19 MB database again to render summaries. At most `limit` rows are
+/// returned; `limit == 0` means unbounded.
+pub fn rank_base_donors(base: &str, query: &str, limit: usize) -> Vec<RankedDonor> {
+    let mut rows: Vec<RankedDonor> = Vec::new();
+    let mut indices: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for row in scan_base_rows(base) {
+        if canonical_section(&row.section).is_none() {
+            continue;
+        }
+        for alias in &row.names {
+            let score = donor_score(query, alias);
+            if score < 20 {
+                continue;
+            }
+            let key = alias.to_ascii_lowercase();
+            let index = match indices.get(&key) {
+                Some(i) => *i,
+                None => {
+                    indices.insert(key, rows.len());
+                    rows.push(RankedDonor {
+                        name: alias.clone(),
+                        manufacturer: row.group.clone(),
+                        score,
+                        sections: Vec::new(),
+                    });
+                    rows.len() - 1
+                }
+            };
+            let target = &mut rows[index];
+            if !target
+                .sections
+                .iter()
+                .any(|s| s.section.eq_ignore_ascii_case(&row.info.section))
+            {
+                target.sections.push(row.info.clone());
+            }
+            if target.manufacturer.is_empty() {
+                target.manufacturer = row.group.clone();
+            }
+        }
+    }
+
+    for row in &mut rows {
+        row.sections
+            .sort_by(|a, b| section_order(&a.section).cmp(&section_order(&b.section)));
+    }
+    rows.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name.cmp(&b.name)));
+    if limit > 0 {
+        rows.truncate(limit);
+    }
+    rows
+}
+
+/// User-provided fields for cloning a donor into one or more sections.
+///
+/// `name` may be a comma-separated alias list; the first alias is primary.
+/// `chip_id: None` or an empty value writes `0x00000000` deliberately — an
+/// unedited clone must not inherit the donor's identity and pass ID checks
+/// against the wrong silicon. Attribute overrides are raw numeric XML values
+/// restricted to parameter/geometry fields; routing, protocol, package, and
+/// flag attributes always remain inherited verbatim from the donor.
+#[derive(Debug, Clone)]
+pub struct CloneSpec {
+    pub donor: String,
+    pub sections: Vec<String>,
+    pub group: String,
+    pub name: String,
+    pub chip_id: Option<String>,
+    pub note: Option<String>,
+    pub attrs: Vec<(String, String)>,
+}
+
+/// User-provided fields for editing an existing logical custom entry.
+///
+/// `chip_id`/`note`: `None` leaves the current value untouched; `Some("")`
+/// clears it (chip ID becomes zero, the note attribute is removed). The
+/// donor is fixed after cloning — XGPro's "Reference" field is read-only for
+/// the same reason — except that it is reused internally when adding a
+/// section the logical entry did not previously target.
+#[derive(Debug, Clone)]
+pub struct UpdateSpec {
+    pub sections: Vec<String>,
+    pub group: String,
+    pub name: String,
+    pub chip_id: Option<String>,
+    pub note: Option<String>,
+    pub attrs: Vec<(String, String)>,
+}
+
+/// A complete overlay mutation prepared in memory. Nothing touches the
+/// filesystem until the caller explicitly writes `text`; either the whole
+/// multi-section edit applies or no write happens at all.
+#[derive(Debug, Clone)]
+pub struct OverlayWritePlan {
+    pub text: String,
+    pub warnings: Vec<String>,
+    /// Resulting entries created or updated by this mutation.
+    pub entries: Vec<CustomEntry>,
+    /// Entries removed by this mutation (update moves count as removals).
+    pub removed: Vec<CustomEntry>,
+}
+
+const EDITABLE_NUMERIC_ATTRS: &[&str] = &[
+    "voltages",
+    "pulse_delay",
+    "code_memory_size",
+    "data_memory_size",
+    "data_memory2_size",
+    "page_size",
+    "pages_per_block",
+    "read_buffer_size",
+    "write_buffer_size",
+    "blank_value",
+];
+
+fn split_aliases(name: &str) -> Result<Vec<String>, String> {
+    if name.split(',').any(|part| part.trim().is_empty()) {
+        return Err("device name contains an empty alias".into());
+    }
+    let aliases: Vec<String> = name
+        .split(',')
+        .map(|part| part.trim().to_string())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    for alias in &aliases {
+        if !seen.insert(alias.to_ascii_lowercase()) {
+            return Err(format!("duplicate device alias '{alias}'"));
+        }
+    }
+    Ok(aliases)
+}
+
+fn validate_text_field(label: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("{label} must not be empty"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("{label} must not contain control characters"));
+    }
+    Ok(())
+}
+
+fn validate_sections(sections: &[String]) -> Result<Vec<&'static str>, String> {
+    if sections.is_empty() {
+        return Err("select at least one database section/programmer family".into());
+    }
+    let mut out = Vec::new();
+    for raw in sections {
+        let section = canonical_section(raw).ok_or_else(|| {
+            format!(
+                "unknown database section '{}'; valid sections: {}",
+                raw,
+                INFOIC_SECTIONS.join(", ")
+            )
+        })?;
+        if !out.contains(&section) {
+            out.push(section);
+        }
+    }
+    out.sort_by_key(|s| section_order(s));
+    Ok(out)
+}
+
+fn validate_attr_edits(attrs: &[(String, String)]) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for (key, value) in attrs {
+        let key = key.trim();
+        if key.is_empty() {
+            return Err("attribute override key must not be empty".into());
+        }
+        if matches!(key, "name" | "chip_id" | "note" | "x-donor" | "x-user") {
+            return Err(format!(
+                "attribute '{key}' is managed separately and cannot be overridden"
+            ));
+        }
+        if !EDITABLE_NUMERIC_ATTRS.contains(&key) {
+            return Err(format!(
+                "attribute '{key}' is not editable; protocol, pin routing, package, flags, \
+                 and unknown donor attributes are preserved unchanged"
+            ));
+        }
+        if out.iter().any(|(existing, _)| existing == key) {
+            return Err(format!("duplicate override for attribute '{key}'"));
+        }
+        let normalized = normalized_xml_u32(value).ok_or_else(|| {
+            format!("attribute '{key}' value '{value}' is not a decimal or 0x-prefixed integer")
+        })?;
+        out.push((key.to_string(), normalized));
+    }
+    Ok(out)
+}
+
+type ValidatedCommon = (Vec<&'static str>, Vec<String>, Vec<(String, String)>);
+
+fn validate_common(
+    sections: &[String],
+    group: &str,
+    name: &str,
+    note: Option<&str>,
+    attrs: &[(String, String)],
+) -> Result<ValidatedCommon, String> {
+    let sections = validate_sections(sections)?;
+    validate_text_field("manufacturer/group", group)?;
+    validate_text_field("device name", name)?;
+    if let Some(note) = note.filter(|n| !n.trim().is_empty()) {
+        validate_text_field("note", note)?;
+    }
+    let aliases = split_aliases(name)?;
+    let attrs = validate_attr_edits(attrs)?;
+    Ok((sections, aliases, attrs))
+}
+
+fn aliases_overlap(left: &[String], right: &[String]) -> Option<String> {
+    for a in left {
+        if right.iter().any(|b| a.eq_ignore_ascii_case(b)) {
+            return Some(a.clone());
+        }
+    }
+    None
+}
+
+fn span_aliases(span: &str) -> Vec<String> {
+    span_attr(span, b"name")
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn overlay_alias_conflicts(
+    overlay: &str,
+    aliases: &[String],
+    ignore_spans: &[String],
+) -> Vec<String> {
+    let mut conflicts = Vec::new();
+    for entry in list_entries(overlay) {
+        if ignore_spans.iter().any(|span| span == &entry.span) {
+            continue;
+        }
+        let existing = span_aliases(&entry.span);
+        if let Some(alias) = aliases_overlap(aliases, &existing) {
+            conflicts.push(format!(
+                "alias '{alias}' is already used by custom entry '{}' in {}",
+                entry.name, entry.section
+            ));
+        }
+    }
+    conflicts.sort();
+    conflicts.dedup();
+    conflicts
+}
+
+fn base_alias_warnings(base: &str, section: &str, aliases: &[String]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for row in scan_base_rows(base) {
+        if !row.section.eq_ignore_ascii_case(section) {
+            continue;
+        }
+        if let Some(alias) = aliases_overlap(aliases, &row.names) {
+            warnings.push(format!(
+                "alias '{alias}' shadows built-in device '{}' in {section}",
+                row.names.join(", ")
+            ));
+        }
+    }
+    warnings
+}
+
+fn normalize_chip_id_value(value: Option<&str>) -> Result<Option<String>, String> {
+    match value {
+        None => Ok(None),
+        Some(v) if v.trim().is_empty() => Ok(Some("0x00000000".to_string())),
+        Some(v) => normalized_xml_u32(v)
+            .map(Some)
+            .ok_or_else(|| format!("chip ID '{v}' is not a decimal or 0x-prefixed integer")),
+    }
+}
+
+fn edit_span_attrs_with_removals(span: &str, edits: &[(&str, &str)], removals: &[&str]) -> String {
+    let Some((mut attrs, body, _)) = parse_span(span) else {
+        return span.to_string();
+    };
+    attrs.retain(|(key, _)| !removals.iter().any(|remove| key == remove));
+    for (k, v) in edits {
+        if let Some(slot) = attrs.iter_mut().find(|(key, _)| key == k) {
+            slot.1 = v.to_string();
+        } else {
+            attrs.push((k.to_string(), v.to_string()));
+        }
+    }
+    build_span(&attrs, &body)
+}
+
+fn apply_clone_edits(
+    donor_span: &str,
+    donor_name: &str,
+    name: &str,
+    chip_id: Option<&str>,
+    note: Option<&str>,
+    attrs: &[(String, String)],
+) -> Result<String, String> {
+    let chip_id = normalize_chip_id_value(chip_id)?.unwrap_or_else(|| "0x00000000".to_string());
+    let mut edits = vec![
+        ("name", name),
+        ("chip_id", chip_id.as_str()),
+        ("x-donor", donor_name),
+    ];
+    if let Some(note) = note.map(str::trim).filter(|n| !n.is_empty()) {
+        edits.push(("note", note));
+    }
+    let normalized: Vec<(&str, &str)> = attrs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    edits.extend(normalized);
+    Ok(edit_span_attrs(donor_span, &edits))
+}
+
+fn apply_update_edits(
+    existing_span: &str,
+    name: &str,
+    chip_id: Option<&str>,
+    note: Option<&str>,
+    attrs: &[(String, String)],
+) -> Result<String, String> {
+    let mut edits = vec![("name", name)];
+    let normalized_chip = normalize_chip_id_value(chip_id)?;
+    if let Some(ref chip) = normalized_chip {
+        edits.push(("chip_id", chip.as_str()));
+    }
+    let mut removals = Vec::new();
+    match note {
+        Some(n) if n.trim().is_empty() => removals.push("note"),
+        Some(n) => edits.push(("note", n.trim())),
+        None => {}
+    }
+    let normalized: Vec<(&str, &str)> = attrs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    edits.extend(normalized);
+    Ok(edit_span_attrs_with_removals(
+        existing_span,
+        &edits,
+        &removals,
+    ))
+}
+
+fn entry_from_span(section: &str, group: &str, span: &str) -> Option<CustomEntry> {
+    let name = span_attr(span, b"name")?;
+    let primary = name.split(',').next()?.trim().to_string();
+    Some(CustomEntry {
+        section: section.to_string(),
+        group: group.to_string(),
+        name: primary,
+        donor: span_attr(span, b"x-donor"),
+        note: span_attr(span, b"note"),
+        chip_id: span_attr(span, b"chip_id"),
+        span: span.to_string(),
+    })
+}
+
+fn insert_checked(
+    overlay: String,
+    section: &str,
+    group: &str,
+    span: &str,
+) -> Result<String, String> {
+    let before = overlay.len();
+    let out = insert_entry(&overlay, section, group, span);
+    if out.len() == before {
+        return Err(format!(
+            "could not insert into section '{section}' — the overlay XML is malformed; \
+             repair or remove the malformed section manually (a backup is written before edits)"
+        ));
+    }
+    Ok(out)
+}
+
+/// Prepare creation of a custom entry in memory. The donor is cloned
+/// verbatim in every requested section, then only validated identity and
+/// parameter attributes are changed. Overlay-internal alias collisions are
+/// errors; collisions with base devices are warnings because intentional
+/// overrides are a supported overlay feature.
+pub fn prepare_clone(
+    base: &str,
+    overlay: &str,
+    spec: &CloneSpec,
+) -> Result<OverlayWritePlan, String> {
+    validate_text_field("donor name", &spec.donor)?;
+    let (sections, aliases, attrs) = validate_common(
+        &spec.sections,
+        &spec.group,
+        &spec.name,
+        spec.note.as_deref(),
+        &spec.attrs,
+    )?;
+
+    let conflicts = overlay_alias_conflicts(overlay, &aliases, &[]);
+    if !conflicts.is_empty() {
+        return Err(conflicts.join("; "));
+    }
+
+    let mut out = overlay.to_string();
+    let mut warnings = Vec::new();
+    let mut entries = Vec::new();
+    for section in sections {
+        warnings.extend(base_alias_warnings(base, section, &aliases));
+        let (donor_span, _donor_group) = extract_donor_span(base, section, &spec.donor)
+            .ok_or_else(|| {
+                format!(
+                    "donor '{}' not found in database section {section}",
+                    spec.donor
+                )
+            })?;
+        let span = apply_clone_edits(
+            &donor_span,
+            &spec.donor,
+            &spec.name,
+            spec.chip_id.as_deref(),
+            spec.note.as_deref(),
+            &attrs,
+        )?;
+        out = insert_checked(out, section, &spec.group, &span)?;
+        entries.push(
+            entry_from_span(section, &spec.group, &span)
+                .ok_or_else(|| "internal error: cloned entry has no name".to_string())?,
+        );
+    }
+
+    Ok(OverlayWritePlan {
+        text: out,
+        warnings,
+        entries,
+        removed: Vec::new(),
+    })
+}
+
+fn find_logical_entries(overlay: &str, original_name: &str) -> Vec<CustomEntry> {
+    list_entries(overlay)
+        .into_iter()
+        .filter(|entry| entry.name.eq_ignore_ascii_case(original_name))
+        .collect()
+}
+
+/// Prepare an update of every section entry belonging to the logical custom
+/// device `original_name` (matched by primary name). Entries are rebuilt and
+/// reinserted so manufacturer/group changes cannot strand a span inside its
+/// old `<custom>` block. Adding a section clones the recorded donor in that
+/// section; removing one drops only that section's entry.
+pub fn prepare_update(
+    base: &str,
+    overlay: &str,
+    original_name: &str,
+    spec: &UpdateSpec,
+) -> Result<OverlayWritePlan, String> {
+    validate_text_field("original device name", original_name)?;
+    let (sections, aliases, attrs) = validate_common(
+        &spec.sections,
+        &spec.group,
+        &spec.name,
+        spec.note.as_deref(),
+        &spec.attrs,
+    )?;
+
+    let existing = find_logical_entries(overlay, original_name);
+    if existing.is_empty() {
+        return Err(format!("custom entry '{original_name}' not found"));
+    }
+    let first_group = existing[0].group.to_ascii_lowercase();
+    if existing
+        .iter()
+        .any(|e| e.group.to_ascii_lowercase() != first_group)
+    {
+        return Err(format!(
+            "custom entry '{original_name}' has inconsistent manufacturer groups across sections; \
+             repair the overlay manually before editing it"
+        ));
+    }
+    let mut section_seen = std::collections::HashSet::new();
+    for entry in &existing {
+        if canonical_section(&entry.section).is_none() {
+            return Err(format!(
+                "custom entry '{original_name}' is in unknown section {}; \
+                 repair the overlay manually before editing it",
+                entry.section
+            ));
+        }
+        if !section_seen.insert(entry.section.to_ascii_lowercase()) {
+            return Err(format!(
+                "custom entry '{original_name}' is duplicated in section {}; \
+                 repair the overlay manually before editing it",
+                entry.section
+            ));
+        }
+    }
+
+    let existing_spans: Vec<String> = existing.iter().map(|e| e.span.clone()).collect();
+    let conflicts = overlay_alias_conflicts(overlay, &aliases, &existing_spans);
+    if !conflicts.is_empty() {
+        return Err(conflicts.join("; "));
+    }
+
+    let existing_chip_id = existing.iter().find_map(|e| e.chip_id.clone());
+    let existing_note = existing.iter().find_map(|e| e.note.clone());
+
+    let mut out = overlay.to_string();
+    for victim in &existing {
+        let (next, removed) = remove_exact_span(&out, &victim.span);
+        if !removed {
+            return Err(format!(
+                "could not locate the exact span for '{original_name}' in section {}; \
+                 the overlay may have been edited concurrently",
+                victim.section
+            ));
+        }
+        out = next;
+    }
+
+    let mut warnings = Vec::new();
+    let mut entries = Vec::new();
+    for section in sections {
+        warnings.extend(base_alias_warnings(base, section, &aliases));
+        let span = if let Some(old) = existing
+            .iter()
+            .find(|e| e.section.eq_ignore_ascii_case(section))
+        {
+            apply_update_edits(
+                &old.span,
+                &spec.name,
+                spec.chip_id.as_deref(),
+                spec.note.as_deref(),
+                &attrs,
+            )?
+        } else {
+            // Adding a section clones from the recorded donor. That is only
+            // unambiguous when every existing section carries the same donor;
+            // otherwise the overlay has been hand-edited into a state where
+            // guessing would silently change the electrical parameters.
+            let mut donors = std::collections::BTreeSet::new();
+            let mut missing_donor = false;
+            for entry in &existing {
+                match entry.donor.as_deref().filter(|d| !d.trim().is_empty()) {
+                    Some(donor) => {
+                        donors.insert(donor);
+                    }
+                    None => missing_donor = true,
+                }
+            }
+            let donor = if !missing_donor && donors.len() == 1 {
+                donors.into_iter().next().unwrap_or_default()
+            } else if donors.is_empty() {
+                return Err(format!(
+                    "custom entry '{original_name}' has no recorded x-donor; \
+                     hand-authored entries can be edited in place but cannot add sections \
+                     (missing section {section} was requested)"
+                ));
+            } else {
+                return Err(format!(
+                    "custom entry '{original_name}' has inconsistent or incomplete x-donor \
+                     metadata across sections; repair the overlay manually before adding \
+                     section {section}"
+                ));
+            };
+            let (donor_span, _) = extract_donor_span(base, section, donor).ok_or_else(|| {
+                format!("donor '{donor}' not found in database section {section}")
+            })?;
+            let chip_id = spec.chip_id.clone().or_else(|| existing_chip_id.clone());
+            let note = spec.note.clone().or_else(|| existing_note.clone());
+            apply_clone_edits(
+                &donor_span,
+                donor,
+                &spec.name,
+                chip_id.as_deref(),
+                note.as_deref(),
+                &attrs,
+            )?
+        };
+        out = insert_checked(out, section, &spec.group, &span)?;
+        entries.push(
+            entry_from_span(section, &spec.group, &span)
+                .ok_or_else(|| "internal error: updated entry has no name".to_string())?,
+        );
+    }
+
+    Ok(OverlayWritePlan {
+        text: out,
+        warnings,
+        entries,
+        removed: existing,
+    })
+}
+
+/// Prepare deletion of every section entry belonging to a logical custom
+/// device. Matching is by primary name so deleting one alias cannot remove an
+/// unrelated hand-authored entry.
+pub fn prepare_delete(overlay: &str, name: &str) -> Result<OverlayWritePlan, String> {
+    validate_text_field("device name", name)?;
+    let existing = find_logical_entries(overlay, name);
+    if existing.is_empty() {
+        return Err(format!("custom entry '{name}' not found"));
+    }
+    let mut out = overlay.to_string();
+    for victim in &existing {
+        let (next, removed) = remove_exact_span(&out, &victim.span);
+        if !removed {
+            return Err(format!(
+                "could not locate the exact span for '{name}' in section {}; \
+                 the overlay may have been edited concurrently",
+                victim.section
+            ));
+        }
+        out = next;
+    }
+    Ok(OverlayWritePlan {
+        text: out,
+        warnings: Vec::new(),
+        entries: Vec::new(),
+        removed: existing,
+    })
+}
+
+/// True when `xml` is well-formed enough for every opened element to close
+/// with a matching element before EOF. The merge path is deliberately more
+/// tolerant than this; the check exists so the write path can back up a
+/// hand-corrupted overlay before modifying it.
+pub fn xml_is_well_formed(xml: &str) -> bool {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut stack: Vec<Vec<u8>> = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => stack.push(e.name().as_ref().to_vec()),
+            Ok(Event::End(ref e)) => {
+                let qname = e.name();
+                let name = qname.as_ref();
+                if stack.pop().as_deref() != Some(name) {
+                    return false;
+                }
+            }
+            Ok(Event::Eof) => return stack.is_empty(),
+            Err(_) => return false,
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+/// If an existing overlay file is malformed, copy it aside before an edit.
+/// The edit itself preserves whatever text was already present; the backup
+/// is belt-and-braces evidence for hand-edited content the tolerant parser
+/// could not understand. Returns the backup path when one was written.
+pub fn backup_if_malformed(path: &Path, text: &str) -> std::io::Result<Option<std::path::PathBuf>> {
+    if !path.exists() || xml_is_well_formed(text) {
+        return Ok(None);
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("custom-overlay.xml");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let backup = path.with_file_name(format!(
+        "{file_name}.malformed-{stamp}-{}",
+        std::process::id()
+    ));
+    std::fs::copy(path, &backup)?;
+    Ok(Some(backup))
+}
+
 #[cfg(test)]
 mod write_path_tests {
     use super::*;
@@ -1160,12 +2174,41 @@ mod write_path_tests {
     }
 
     #[test]
+    fn edit_span_attrs_does_not_double_escape_entities() {
+        let span = "<ic name=\"OLD\" x-weird=\"1 &lt; 2 &amp; &quot;ok&quot;\"/>";
+        let out = edit_span_attrs(span, &[("name", "NEW")]);
+        assert!(
+            out.contains("x-weird=\"1 &lt; 2 &amp; &quot;ok&quot;\""),
+            "entities must survive one encode/decode cycle verbatim: {out}"
+        );
+        assert!(!out.contains("&amp;amp;"), "double-escaped output: {out}");
+    }
+
+    #[test]
+    fn insert_reuses_escaped_group_name() {
+        let xml = insert_entry(skeleton(false), "INFOIC2PLUS", "A&B", "<ic name=\"ONE\"/>");
+        let xml = insert_entry(&xml, "INFOIC2PLUS", "A&B", "<ic name=\"TWO\"/>");
+        assert_eq!(xml.matches("<custom name=\"A&amp;B\">").count(), 1, "{xml}");
+        assert!(xml.contains("name=\"ONE\""));
+        assert!(xml.contains("name=\"TWO\""));
+    }
+
+    #[test]
     fn edit_span_attrs_keeps_vector_children() {
         let span = "<ic name=\"4011X\" pins=\"14\">\n  <vector id=\"00\"> 0 0 H H </vector>\n</ic>";
         let out = edit_span_attrs(span, &[("name", "4011Y")]);
         assert!(out.contains("<vector id=\"00\"> 0 0 H H </vector>"));
         assert!(out.contains("</ic>"));
         assert!(out.starts_with("<ic name=\"4011Y\""));
+
+        // A literal `>` inside a quoted attribute is valid XML and must not
+        // be mistaken for the opening tag's end while preserving the body.
+        let span = "<ic name=\"A\" note=\"1 > 0\">\n  <vector id=\"00\"> X </vector>\n</ic>";
+        let out = edit_span_attrs(span, &[("name", "B")]);
+        assert!(
+            out.contains("<vector id=\"00\"> X </vector>"),
+            "body survived attribute containing a literal >: {out}"
+        );
     }
 
     #[test]
@@ -1182,6 +2225,26 @@ mod write_path_tests {
         assert_eq!(group, "WINBOND");
         assert!(extract_donor_span(base, "INFOIC2PLUS", "NOPE").is_none());
         assert!(extract_donor_span(base, "INFOICT76", "W25Q32BV").is_none());
+    }
+
+    #[test]
+    fn extract_donor_handles_real_multiline_database() {
+        // The fixtures above use compact one-line tags; the shipping database
+        // uses multi-line tags and split close markers (`</database\n>`).
+        // Exercise the byte-span logic against that real shape when the repo
+        // data file is present (it is absent in published crate packages).
+        let path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/infoic.xml");
+        if !path.exists() {
+            return;
+        }
+        let base = std::fs::read_to_string(path).unwrap();
+        let (span, group) = extract_donor_span(&base, "INFOIC2PLUS", "W25Q32FV")
+            .expect("W25Q32FV is a stable alias in the shipping database");
+        assert_eq!(group, "WINBOND");
+        assert!(span.starts_with("<ic"), "{span}");
+        assert!(span.contains("W25Q32FV"), "{span}");
+        assert!(span.contains("chip_id=\"0x00ef4016\""), "{span}");
     }
 
     #[test]
@@ -1213,6 +2276,43 @@ mod write_path_tests {
     }
 
     #[test]
+    fn insert_expands_self_closing_group_instead_of_escaping_it() {
+        let overlay = r#"<infoic>
+  <database type="INFOIC2PLUS">
+    <custom name="XMC" />
+  </database>
+</infoic>"#;
+        let xml = insert_entry(overlay, "INFOIC2PLUS", "XMC", "<ic name=\"A\"/>");
+        assert!(xml.contains("<custom name=\"XMC\">"), "{xml}");
+        assert!(xml.contains("</custom>"), "{xml}");
+        assert!(
+            xml.find("name=\"A\"").unwrap() < xml.find("</custom>").unwrap(),
+            "entry must be inside the group hierarchy: {xml}"
+        );
+        assert!(super::xml_is_well_formed(&xml), "{xml}");
+        let entries = list_entries(&xml);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].group, "XMC");
+    }
+
+    #[test]
+    fn insert_expands_self_closing_database_section() {
+        let overlay = r#"<infoic><database type="INFOIC2PLUS" /></infoic>"#;
+        let xml = insert_entry(overlay, "INFOIC2PLUS", "XMC", "<ic name=\"A\"/>");
+        assert!(xml.contains("<database type=\"INFOIC2PLUS\">"), "{xml}");
+        assert!(xml.contains("</database>"), "{xml}");
+        let db_open = xml.find("<database type=\"INFOIC2PLUS\">").unwrap();
+        let custom = xml.find("<custom name=\"XMC\">").unwrap();
+        let entry = xml.find("name=\"A\"").unwrap();
+        let db_close = xml.find("</database>").unwrap();
+        assert!(
+            db_open < custom && custom < entry && entry < db_close,
+            "entry/group must remain inside the section hierarchy: {xml}"
+        );
+        assert!(super::xml_is_well_formed(&xml), "{xml}");
+    }
+
+    #[test]
     fn remove_entry_drops_span_and_empty_group() {
         let mut xml = insert_entry(skeleton(false), "INFOIC2PLUS", "XMC", "<ic name=\"A\"/>");
         xml = insert_entry(&xml, "INFOIC2PLUS", "XMC", "<ic name=\"B\"/>");
@@ -1232,6 +2332,28 @@ mod write_path_tests {
 
         let (_xml, removed) = remove_entry(&xml, "NONEXISTENT");
         assert!(!removed);
+    }
+
+    #[test]
+    fn remove_entry_preserves_other_elements_on_the_same_line() {
+        let xml = r#"<infoic><database type="INFOIC2PLUS"><custom name="XMC"><ic name="A"/><ic name="B"/></custom><custom name="SST"><ic name="C"/></custom></database></infoic>"#;
+
+        let (xml, removed) = remove_entry(xml, "A");
+        assert!(removed);
+        assert!(!xml.contains("name=\"A\""));
+        assert!(xml.contains("name=\"B\""), "sibling entry preserved: {xml}");
+        assert!(xml.contains("name=\"C\""), "later group preserved: {xml}");
+        assert!(xml.contains("<custom name=\"XMC\">"), "{xml}");
+
+        let (xml, removed) = remove_entry(&xml, "C");
+        assert!(removed);
+        assert!(!xml.contains("SST"), "empty compact group removed: {xml}");
+        assert!(
+            xml.contains("name=\"B\""),
+            "unrelated entry preserved: {xml}"
+        );
+        assert!(xml.contains("<database type=\"INFOIC2PLUS\">"), "{xml}");
+        assert!(super::xml_is_well_formed(&xml), "{xml}");
     }
 
     #[test]
@@ -1256,6 +2378,9 @@ mod write_path_tests {
         let xml = insert_entry(skeleton(false), "INFOIC2PLUS", "XMC", "<ic name=\"A\"/>");
         write_overlay_atomic(&file, &xml).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), xml);
+        let updated = xml.replace("name=\"A\"", "name=\"B\"");
+        write_overlay_atomic(&file, &updated).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), updated);
         assert!(!dir.join("custom-infoic.xml.tmp").exists());
         std::fs::remove_file(&file).ok();
         std::fs::remove_dir(&dir).ok();
@@ -1301,5 +2426,254 @@ mod write_path_tests {
             !ranked.iter().any(|(n, _)| n == "7400"),
             "logic IC must not rank"
         );
+    }
+
+    const MANAGE_BASE: &str = r#"<?xml version="1.0"?>
+<infoic>
+  <database type="INFOIC2PLUS">
+    <manufacturer name="WINBOND">
+      <ic name="W25Q32BV, W25Q32FV" type="1" protocol_id="0x03" variant="0x00"
+          read_buffer_size="0x00" write_buffer_size="0x100" code_memory_size="0x00400000"
+          data_memory_size="0x00" data_memory2_size="0x00" chip_id="0x00ef4016"
+          pin_map="0x09" package_details="0x08000000" voltages="0x9310"
+          pulse_delay="0x64" x-weird="keep"/>
+    </manufacturer>
+  </database>
+  <database type="INFOICT76">
+    <manufacturer name="WINBOND-T76">
+      <ic name="W25Q32BV" type="1" protocol_id="0x03" variant="0x00"
+          read_buffer_size="0x00" write_buffer_size="0x100" code_memory_size="0x00400000"
+          data_memory_size="0x00" data_memory2_size="0x00" chip_id="0x00ef4016"
+          pin_map="0x19" package_details="0x08000000" voltages="0x9310"
+          pulse_delay="0x64" x-t76="keep-too"/>
+    </manufacturer>
+  </database>
+</infoic>"#;
+
+    fn clone_spec(sections: &[&str]) -> CloneSpec {
+        CloneSpec {
+            donor: "W25Q32BV".into(),
+            sections: sections.iter().map(|s| s.to_string()).collect(),
+            group: "XMC".into(),
+            name: "XM25QH32B".into(),
+            chip_id: None,
+            note: Some("second-source part".into()),
+            attrs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rank_base_donors_groups_aliases_and_sections() {
+        let ranked = rank_base_donors(MANAGE_BASE, "XM25QH32B", 10);
+        let donor = ranked
+            .iter()
+            .find(|d| d.name == "W25Q32BV")
+            .expect("W25Q32BV should rank");
+        assert_eq!(donor.sections.len(), 2, "{donor:?}");
+        assert_eq!(donor.sections[0].section, "INFOIC2PLUS");
+        assert_eq!(donor.sections[1].section, "INFOICT76");
+        assert_eq!(donor.sections[0].pin_count, 8);
+        assert_eq!(donor.sections[0].code_memory_size, 0x0040_0000);
+        assert_eq!(donor.sections[1].group, "WINBOND-T76");
+
+        // Aliases rank independently but point at the same section entry.
+        assert!(ranked.iter().any(|d| d.name == "W25Q32FV"));
+    }
+
+    #[test]
+    fn prepare_clone_creates_all_sections_and_zeroes_identity() {
+        let plan = prepare_clone(
+            MANAGE_BASE,
+            skeleton(false),
+            &clone_spec(&["INFOIC2PLUS", "INFOICT76"]),
+        )
+        .unwrap();
+        assert_eq!(plan.entries.len(), 2);
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        assert_eq!(list_entries(&plan.text).len(), 2);
+        for entry in &plan.entries {
+            assert_eq!(entry.chip_id.as_deref(), Some("0x00000000"));
+            assert_eq!(entry.donor.as_deref(), Some("W25Q32BV"));
+            assert_eq!(entry.note.as_deref(), Some("second-source part"));
+            assert!(
+                entry.span.contains("x-donor=\"W25Q32BV\""),
+                "{}",
+                entry.span
+            );
+        }
+        let plus = plan
+            .entries
+            .iter()
+            .find(|e| e.section == "INFOIC2PLUS")
+            .unwrap();
+        assert!(plus.span.contains("x-weird=\"keep\""), "{}", plus.span);
+        let t76 = plan
+            .entries
+            .iter()
+            .find(|e| e.section == "INFOICT76")
+            .unwrap();
+        assert!(t76.span.contains("x-t76=\"keep-too\""), "{}", t76.span);
+        assert!(t76.span.contains("pin_map=\"0x19\""), "{}", t76.span);
+    }
+
+    #[test]
+    fn prepare_clone_warns_on_base_shadow_and_rejects_overlay_collision() {
+        let mut spec = clone_spec(&["INFOIC2PLUS"]);
+        spec.name = "W25Q32BV".into();
+        let plan = prepare_clone(MANAGE_BASE, skeleton(false), &spec).unwrap();
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("shadows built-in device")),
+            "{:?}",
+            plan.warnings
+        );
+
+        let err = prepare_clone(MANAGE_BASE, &plan.text, &spec).unwrap_err();
+        assert!(err.contains("already used by custom entry"), "{err}");
+    }
+
+    #[test]
+    fn prepare_update_preserves_identity_moves_group_and_adds_section() {
+        let mut spec = clone_spec(&["INFOIC2PLUS"]);
+        spec.chip_id = Some("0x1234".into());
+        let created = prepare_clone(MANAGE_BASE, skeleton(false), &spec).unwrap();
+
+        let updated = prepare_update(
+            MANAGE_BASE,
+            &created.text,
+            "XM25QH32B",
+            &UpdateSpec {
+                sections: vec!["INFOIC2PLUS".into(), "INFOICT76".into()],
+                group: "XMC-NEW".into(),
+                name: "XM25QH32C, XM25QH32C-ALT".into(),
+                chip_id: None,
+                note: None,
+                attrs: vec![("pulse_delay".into(), "0x80".into())],
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.entries.len(), 2);
+        assert_eq!(updated.removed.len(), 1);
+        for entry in &updated.entries {
+            assert_eq!(entry.group, "XMC-NEW");
+            assert_eq!(entry.name, "XM25QH32C");
+            assert_eq!(entry.chip_id.as_deref(), Some("0x00001234"));
+            assert_eq!(entry.note.as_deref(), Some("second-source part"));
+            assert!(
+                entry.span.contains("pulse_delay=\"0x00000080\""),
+                "{}",
+                entry.span
+            );
+            assert!(entry.span.contains("x-donor="), "{}", entry.span);
+        }
+        assert_eq!(list_entries(&updated.text).len(), 2);
+        assert!(
+            !updated.text.contains("<custom name=\"XMC\">"),
+            "{}",
+            updated.text
+        );
+    }
+
+    #[test]
+    fn prepare_update_can_clear_note_and_chip_id() {
+        let mut spec = clone_spec(&["INFOIC2PLUS"]);
+        spec.chip_id = Some("0x1234".into());
+        let created = prepare_clone(MANAGE_BASE, skeleton(false), &spec).unwrap();
+        let updated = prepare_update(
+            MANAGE_BASE,
+            &created.text,
+            "XM25QH32B",
+            &UpdateSpec {
+                sections: vec!["INFOIC2PLUS".into()],
+                group: "XMC".into(),
+                name: "XM25QH32B".into(),
+                chip_id: Some(String::new()),
+                note: Some(String::new()),
+                attrs: Vec::new(),
+            },
+        )
+        .unwrap();
+        let entry = &updated.entries[0];
+        assert_eq!(entry.chip_id.as_deref(), Some("0x00000000"));
+        assert_eq!(entry.note, None);
+        assert!(!entry.span.contains("note="), "{}", entry.span);
+    }
+
+    #[test]
+    fn prepare_update_rejects_unknown_sections_instead_of_dropping_them() {
+        let overlay = r#"<infoic>
+  <database type="INFOIC2PLUS"><custom name="XMC"><ic name="A" x-donor="W25Q32BV"/></custom></database>
+  <database type="BOGUS"><custom name="XMC"><ic name="A" x-donor="W25Q32BV"/></custom></database>
+</infoic>"#;
+        let err = prepare_update(
+            MANAGE_BASE,
+            overlay,
+            "A",
+            &UpdateSpec {
+                sections: vec!["INFOIC2PLUS".into()],
+                group: "XMC".into(),
+                name: "A".into(),
+                chip_id: None,
+                note: None,
+                attrs: Vec::new(),
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("unknown section"), "{err}");
+    }
+
+    #[test]
+    fn prepare_delete_removes_every_section_entry() {
+        let created = prepare_clone(
+            MANAGE_BASE,
+            skeleton(false),
+            &clone_spec(&["INFOIC2PLUS", "INFOICT76"]),
+        )
+        .unwrap();
+        let deleted = prepare_delete(&created.text, "XM25QH32B").unwrap();
+        assert_eq!(deleted.removed.len(), 2);
+        assert!(list_entries(&deleted.text).is_empty(), "{}", deleted.text);
+        assert!(!deleted.text.contains("XM25QH32B"));
+    }
+
+    #[test]
+    fn attribute_overrides_are_whitelisted_and_normalized() {
+        let mut spec = clone_spec(&["INFOIC2PLUS"]);
+        spec.attrs = vec![("pin_map".into(), "0x01".into())];
+        let err = prepare_clone(MANAGE_BASE, skeleton(false), &spec).unwrap_err();
+        assert!(err.contains("not editable"), "{err}");
+
+        let mut spec = clone_spec(&["INFOIC2PLUS"]);
+        spec.attrs = vec![("pulse_delay".into(), "128".into())];
+        let plan = prepare_clone(MANAGE_BASE, skeleton(false), &spec).unwrap();
+        assert!(plan.entries[0].span.contains("pulse_delay=\"0x00000080\""));
+
+        let mut spec = clone_spec(&["INFOIC2PLUS"]);
+        spec.note = Some("bad\nnote".into());
+        let err = prepare_clone(MANAGE_BASE, skeleton(false), &spec).unwrap_err();
+        assert!(err.contains("note"), "{err}");
+    }
+
+    #[test]
+    fn malformed_xml_detection_and_backup() {
+        assert!(xml_is_well_formed(skeleton(false)));
+        assert!(!xml_is_well_formed("<infoic><database></infoic>"));
+        assert!(!xml_is_well_formed("<infoic>"));
+
+        let dir = std::env::temp_dir().join(format!("mp-overlay-backup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("custom-infoic.xml");
+        std::fs::write(&file, "<infoic><database></infoic>").unwrap();
+        let backup = backup_if_malformed(&file, "<infoic><database></infoic>").unwrap();
+        assert!(backup.is_some());
+        assert!(std::fs::read_to_string(backup.unwrap())
+            .unwrap()
+            .contains("<database>"));
+        std::fs::remove_file(&file).ok();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).ok();
+        }
+        std::fs::remove_dir(&dir).ok();
     }
 }

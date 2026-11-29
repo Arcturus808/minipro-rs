@@ -34,6 +34,10 @@ pub struct AppState {
     /// valid (missing or lacks infoic.xml/logicic.xml). The app fell back
     /// to standard search paths; the GUI shows a warning in Settings.
     pub db_dir_invalid: AtomicBool,
+    /// Serializes custom-overlay read/prepare/write sequences. Overlay writes
+    /// are atomic on disk, but two concurrent edits could otherwise both read
+    /// the same starting text and silently discard each other's entries.
+    pub custom_overlay_lock: Mutex<()>,
     /// Cancel flag for a running `download_algorithms` call — the core
     /// progress callback observes it and aborts the fetch.
     pub download_cancel: AtomicBool,
@@ -49,6 +53,7 @@ impl Default for AppState {
             is_running: AtomicBool::new(false),
             all_device_names: Mutex::new(Vec::new()),
             db_dir_invalid: AtomicBool::new(false),
+            custom_overlay_lock: Mutex::new(()),
             download_cancel: AtomicBool::new(false),
         }
     }

@@ -178,6 +178,8 @@ Read the relevant doc before working in that area:
   BufWriter frame atomicity), and the simulated-programmer dev mode.
 - `docs/CLI-INTERNALS.md` — CLI flag semantics, `--logic-identify`,
   `-z`/`--pin-check` gate behavior.
+- `docs/CUSTOM-CHIPS-INTERNALS.md` — user overlay merge/write-plan
+  invariants, donor validation, Tauri command surface, XML round-trip traps.
 - `docs/KNOWN-BUGS.md` — historical bugs & fixes. Check before touching
   related code; several fixes encode upstream C minipro behavior that must
   be preserved (voltage tables, chip-ID parsing, `-x`/`-y` semantics,

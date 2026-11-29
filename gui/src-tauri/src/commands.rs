@@ -4,7 +4,7 @@
 // non_snake_case lint, which we suppress file-wide rather than per-function.
 #![allow(non_snake_case)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use minipro_core::{
@@ -317,6 +317,210 @@ pub struct DeviceInfoDto {
     /// Selection-time warnings for dangerous/misleading database entries
     /// (from `Device::warnings` — e.g. the TMS2716 wrong-pinout clone).
     warnings: Vec<String>,
+    /// True when this device came from the user's overlay database rather
+    /// than the vendor/bundled base database.
+    custom: bool,
+}
+
+// ── Custom chip overlay DTOs ────────────────────────────────────────────────
+
+#[derive(Serialize)]
+pub struct CustomEntryDto {
+    /// Which overlay file the entry came from: `infoic` or `logicic`.
+    database: String,
+    section: String,
+    group: String,
+    name: String,
+    donor: Option<String>,
+    note: Option<String>,
+    chip_id: Option<String>,
+    /// Raw XML span. The editor treats this as read-only provenance/detail;
+    /// all mutation still goes through the core write-plan API.
+    span: String,
+}
+
+fn custom_entry_dto(entry: minipro_core::overlay::CustomEntry, database: &str) -> CustomEntryDto {
+    CustomEntryDto {
+        database: database.to_string(),
+        section: entry.section,
+        group: entry.group,
+        name: entry.name,
+        donor: entry.donor,
+        note: entry.note,
+        chip_id: entry.chip_id,
+        span: entry.span,
+    }
+}
+
+#[derive(Serialize)]
+pub struct CustomEntriesDto {
+    entries: Vec<CustomEntryDto>,
+    warnings: Vec<String>,
+    infoic_path: Option<String>,
+    logicic_path: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct CustomDonorSectionDto {
+    section: String,
+    group: String,
+    chip_type: u32,
+    protocol_id: u32,
+    pin_map: u32,
+    pin_count: u8,
+    code_memory_size: u32,
+    data_memory_size: u32,
+    voltages: u32,
+    pulse_delay: u32,
+}
+
+impl From<minipro_core::overlay::DonorSectionInfo> for CustomDonorSectionDto {
+    fn from(info: minipro_core::overlay::DonorSectionInfo) -> Self {
+        Self {
+            section: info.section,
+            group: info.group,
+            chip_type: info.chip_type,
+            protocol_id: info.protocol_id,
+            pin_map: info.pin_map,
+            pin_count: info.pin_count,
+            code_memory_size: info.code_memory_size,
+            data_memory_size: info.data_memory_size,
+            voltages: info.voltages,
+            pulse_delay: info.pulse_delay,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct CustomDonorDto {
+    name: String,
+    manufacturer: String,
+    score: u32,
+    sections: Vec<CustomDonorSectionDto>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct CustomChipAttrInput {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CloneCustomChipInput {
+    pub donor_name: String,
+    pub sections: Vec<String>,
+    pub group: String,
+    pub name: String,
+    pub chip_id: Option<String>,
+    pub note: Option<String>,
+    #[serde(default)]
+    pub attrs: Vec<CustomChipAttrInput>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCustomChipInput {
+    pub sections: Vec<String>,
+    pub group: String,
+    pub name: String,
+    /// Omitted/null preserves the current ID; empty string clears it to zero.
+    pub chip_id: Option<String>,
+    /// Omitted/null preserves the current note; empty string removes it.
+    pub note: Option<String>,
+    #[serde(default)]
+    pub attrs: Vec<CustomChipAttrInput>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidateCustomChipInput {
+    /// `clone` validates a prospective donor clone; `update` validates an
+    /// edit of the existing logical entry named by `original_name`.
+    pub mode: String,
+    pub original_name: Option<String>,
+    pub donor_name: Option<String>,
+    pub sections: Vec<String>,
+    pub group: String,
+    pub name: String,
+    pub chip_id: Option<String>,
+    pub note: Option<String>,
+    #[serde(default)]
+    pub attrs: Vec<CustomChipAttrInput>,
+}
+
+#[derive(Serialize)]
+pub struct CustomChipValidationDto {
+    valid: bool,
+    errors: Vec<String>,
+    warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct CustomChipWriteResultDto {
+    entries: Vec<CustomEntryDto>,
+    removed: usize,
+    warnings: Vec<String>,
+    path: String,
+    backup: Option<String>,
+}
+
+fn attr_pairs(attrs: &[CustomChipAttrInput]) -> Vec<(String, String)> {
+    attrs
+        .iter()
+        .map(|a| (a.key.clone(), a.value.clone()))
+        .collect()
+}
+
+fn custom_infoic_overlay_path() -> Result<PathBuf, String> {
+    minipro_core::database::overlay_file_path(minipro_core::overlay::CUSTOM_INFOIC_FILENAME)
+        .ok_or_else(|| {
+            "could not determine the per-user data directory for custom-infoic.xml".to_string()
+        })
+}
+
+fn read_custom_infoic_overlay() -> Result<(PathBuf, String), String> {
+    let path = custom_infoic_overlay_path()?;
+    let text = minipro_core::overlay::read_overlay_or_skeleton(&path, false)
+        .map_err(|e| format!("failed to read {}: {}", path.display(), e))?;
+    Ok((path, text))
+}
+
+fn load_infoic_base_text(db: &DatabasePaths) -> Result<String, String> {
+    db.infoic
+        .base_source()
+        .load()
+        .map_err(|e| format!("failed to load base infoic database: {e}"))
+}
+
+fn persist_overlay_plan(
+    path: &Path,
+    original_text: &str,
+    plan_text: &str,
+) -> Result<Option<PathBuf>, String> {
+    let backup = minipro_core::overlay::backup_if_malformed(path, original_text)
+        .map_err(|e| format!("failed to back up malformed overlay before editing: {e}"))?;
+    minipro_core::overlay::write_overlay_atomic(path, plan_text)
+        .map_err(|e| format!("failed to write {}: {}", path.display(), e))?;
+    Ok(backup)
+}
+
+fn custom_write_result(
+    plan: minipro_core::overlay::OverlayWritePlan,
+    path: &Path,
+    backup: Option<PathBuf>,
+) -> CustomChipWriteResultDto {
+    CustomChipWriteResultDto {
+        entries: plan
+            .entries
+            .into_iter()
+            .map(|entry| custom_entry_dto(entry, "infoic"))
+            .collect(),
+        removed: plan.removed.len(),
+        warnings: plan.warnings,
+        path: path.display().to_string(),
+        backup: backup.map(|p| p.display().to_string()),
+    }
 }
 
 #[derive(Serialize)]
@@ -1048,6 +1252,8 @@ pub async fn force_reconnect(
 pub struct DeviceSearchResultDto {
     name: String,
     manufacturer: String,
+    /// True for entries supplied by the user's custom overlay database.
+    custom: bool,
 }
 
 /// Search devices by optional query string.
@@ -1067,6 +1273,7 @@ pub async fn search_devices(
         .map(|item| DeviceSearchResultDto {
             name: item.name,
             manufacturer: item.manufacturer,
+            custom: item.custom,
         })
         .collect())
 }
@@ -3153,6 +3360,8 @@ pub async fn do_logic_identify(
 pub struct SpiAutodetectMatchDto {
     pub name: String,
     pub manufacturer: String,
+    /// True for entries supplied by the user's custom overlay database.
+    pub custom: bool,
 }
 
 #[derive(Serialize)]
@@ -3260,6 +3469,7 @@ pub async fn do_spi_autodetect(
                 .map(|item| SpiAutodetectMatchDto {
                     name: item.name,
                     manufacturer: item.manufacturer,
+                    custom: item.custom,
                 })
                 .collect();
             Ok::<SpiAutodetectResultDto, String>(SpiAutodetectResultDto {
@@ -3384,6 +3594,324 @@ pub async fn set_custom_db_dir(
     state.set_device(None).map_err(|e| e.to_string())?;
 
     Ok(())
+}
+
+// ── Custom chip overlay commands ────────────────────────────────────────────
+
+/// List every entry in both overlay files, together with integrity warnings.
+///
+/// The list includes hand-authored entries as well as GUI-created clones — the
+/// overlay files are user data and remain round-trip editable outside the GUI.
+#[tauri::command]
+pub async fn list_custom_chip_entries(
+    state: State<'_, Arc<AppState>>,
+) -> Result<CustomEntriesDto, String> {
+    let db = get_db_paths(&state)?;
+    tokio::task::spawn_blocking(move || {
+        let base_infoic = load_infoic_base_text(&db)?;
+
+        let mut entries = Vec::new();
+        let mut warnings = Vec::new();
+        let mut infoic_path = None;
+        let mut logicic_path = None;
+
+        for (filename, is_logic, label) in [
+            (
+                minipro_core::overlay::CUSTOM_INFOIC_FILENAME,
+                false,
+                "infoic",
+            ),
+            (
+                minipro_core::overlay::CUSTOM_LOGICIC_FILENAME,
+                true,
+                "logicic",
+            ),
+        ] {
+            let Some(path) = minipro_core::database::overlay_file_path(filename) else {
+                warnings.push(format!(
+                    "could not determine the per-user data directory for {filename}"
+                ));
+                continue;
+            };
+            let path_display = path.display().to_string();
+            if is_logic {
+                logicic_path = Some(path_display);
+            } else {
+                infoic_path = Some(path_display);
+            }
+            let text = minipro_core::overlay::read_overlay_or_skeleton(&path, is_logic)
+                .map_err(|e| format!("failed to read {}: {}", path.display(), e))?;
+            if path.exists() && !minipro_core::overlay::xml_is_well_formed(&text) {
+                warnings.push(format!(
+                    "{filename} is malformed; runtime device loading may ignore some or all entries, and the next editor save will preserve the original as a backup"
+                ));
+            }
+            entries.extend(
+                minipro_core::overlay::list_entries(&text)
+                    .into_iter()
+                    .map(|entry| custom_entry_dto(entry, label)),
+            );
+            if !is_logic {
+                warnings.extend(
+                    minipro_core::overlay::validate_overlay(&base_infoic, &text)
+                        .iter()
+                        .map(ToString::to_string),
+                );
+            }
+        }
+
+        Ok(CustomEntriesDto {
+            entries,
+            warnings,
+            infoic_path,
+            logicic_path,
+        })
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))?
+}
+
+/// Rank base-database donor devices for the editor's donor picker.
+///
+/// `limit <= 0` means unbounded; the GUI normally passes a small positive
+/// limit. No overlay state is read, so ranking is stable while entries are
+/// being edited.
+#[tauri::command]
+pub async fn rank_custom_chip_donors(
+    query: String,
+    limit: Option<usize>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<CustomDonorDto>, String> {
+    let query = query.trim().to_string();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = limit.unwrap_or(25);
+    let db = get_db_paths(&state)?;
+    tokio::task::spawn_blocking(move || {
+        let base = load_infoic_base_text(&db)?;
+        Ok(
+            minipro_core::overlay::rank_base_donors(&base, &query, limit)
+                .into_iter()
+                .map(|donor| CustomDonorDto {
+                    name: donor.name,
+                    manufacturer: donor.manufacturer,
+                    score: donor.score,
+                    sections: donor
+                        .sections
+                        .into_iter()
+                        .map(CustomDonorSectionDto::from)
+                        .collect(),
+                })
+                .collect(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))?
+}
+
+/// Validate a prospective clone/update without touching the overlay file.
+///
+/// The editor calls this as fields change. `prepare_*` performs all structural
+/// and collision validation in core; this command only adapts the result into
+/// a non-throwing validation DTO so ordinary form errors do not look like IPC
+/// failures.
+#[tauri::command]
+pub async fn validate_custom_chip_entry(
+    input: ValidateCustomChipInput,
+    state: State<'_, Arc<AppState>>,
+) -> Result<CustomChipValidationDto, String> {
+    let db = get_db_paths(&state)?;
+    tokio::task::spawn_blocking(move || {
+        let base = load_infoic_base_text(&db)?;
+        let (path, overlay) = read_custom_infoic_overlay()?;
+        let mut warnings = Vec::new();
+        if path.exists() && !minipro_core::overlay::xml_is_well_formed(&overlay) {
+            warnings.push(
+                "custom-infoic.xml is malformed; saving will preserve the original as a .malformed backup"
+                    .to_string(),
+            );
+        }
+
+        let attrs = attr_pairs(&input.attrs);
+        let result = match input.mode.as_str() {
+            "clone" => {
+                let Some(donor) = input.donor_name else {
+                    return Ok(CustomChipValidationDto {
+                        valid: false,
+                        errors: vec!["donor name is required".to_string()],
+                        warnings,
+                    });
+                };
+                minipro_core::overlay::prepare_clone(
+                    &base,
+                    &overlay,
+                    &minipro_core::overlay::CloneSpec {
+                        donor,
+                        sections: input.sections,
+                        group: input.group,
+                        name: input.name,
+                        chip_id: input.chip_id,
+                        note: input.note,
+                        attrs,
+                    },
+                )
+            }
+            "update" => {
+                let Some(original_name) = input.original_name else {
+                    return Ok(CustomChipValidationDto {
+                        valid: false,
+                        errors: vec!["original entry name is required".to_string()],
+                        warnings,
+                    });
+                };
+                minipro_core::overlay::prepare_update(
+                    &base,
+                    &overlay,
+                    &original_name,
+                    &minipro_core::overlay::UpdateSpec {
+                        sections: input.sections,
+                        group: input.group,
+                        name: input.name,
+                        chip_id: input.chip_id,
+                        note: input.note,
+                        attrs,
+                    },
+                )
+            }
+            other => {
+                return Ok(CustomChipValidationDto {
+                    valid: false,
+                    errors: vec![format!(
+                        "unknown validation mode '{other}' (expected 'clone' or 'update')"
+                    )],
+                    warnings,
+                })
+            }
+        };
+
+        Ok(match result {
+            Ok(plan) => {
+                warnings.extend(plan.warnings);
+                CustomChipValidationDto {
+                    valid: true,
+                    errors: Vec::new(),
+                    warnings,
+                }
+            }
+            Err(error) => CustomChipValidationDto {
+                valid: false,
+                errors: vec![error],
+                warnings,
+            },
+        })
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))?
+}
+
+/// Clone a base device into the custom `infoic` overlay.
+///
+/// The returned plan entries are the post-write state. After a successful
+/// write the GUI device cache is reloaded and the current selection cleared —
+/// the newly created entry may shadow or replace what was selected.
+#[tauri::command]
+pub async fn clone_custom_chip_entry(
+    input: CloneCustomChipInput,
+    state: State<'_, Arc<AppState>>,
+) -> Result<CustomChipWriteResultDto, String> {
+    let db = get_db_paths(&state)?;
+    let state_after = (*state).clone();
+    let state_write = state_after.clone();
+    let (plan, path, backup) = tokio::task::spawn_blocking(move || {
+        let _overlay_guard = state_write
+            .custom_overlay_lock
+            .lock()
+            .map_err(|e| e.to_string())?;
+        let base = load_infoic_base_text(&db)?;
+        let (path, overlay) = read_custom_infoic_overlay()?;
+        let spec = minipro_core::overlay::CloneSpec {
+            donor: input.donor_name,
+            sections: input.sections,
+            group: input.group,
+            name: input.name,
+            chip_id: input.chip_id,
+            note: input.note,
+            attrs: attr_pairs(&input.attrs),
+        };
+        let plan = minipro_core::overlay::prepare_clone(&base, &overlay, &spec)?;
+        let backup = persist_overlay_plan(&path, &overlay, &plan.text)?;
+        Ok::<_, String>((plan, path, backup))
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))??;
+
+    state_after.load_device_names().map_err(|e| e.to_string())?;
+    state_after.set_device(None).map_err(|e| e.to_string())?;
+    Ok(custom_write_result(plan, &path, backup))
+}
+
+/// Update an existing logical custom `infoic` entry across all its sections.
+#[tauri::command]
+pub async fn update_custom_chip_entry(
+    originalName: String,
+    input: UpdateCustomChipInput,
+    state: State<'_, Arc<AppState>>,
+) -> Result<CustomChipWriteResultDto, String> {
+    let db = get_db_paths(&state)?;
+    let state_after = (*state).clone();
+    let state_write = state_after.clone();
+    let (plan, path, backup) = tokio::task::spawn_blocking(move || {
+        let _overlay_guard = state_write
+            .custom_overlay_lock
+            .lock()
+            .map_err(|e| e.to_string())?;
+        let base = load_infoic_base_text(&db)?;
+        let (path, overlay) = read_custom_infoic_overlay()?;
+        let spec = minipro_core::overlay::UpdateSpec {
+            sections: input.sections,
+            group: input.group,
+            name: input.name,
+            chip_id: input.chip_id,
+            note: input.note,
+            attrs: attr_pairs(&input.attrs),
+        };
+        let plan = minipro_core::overlay::prepare_update(&base, &overlay, &originalName, &spec)?;
+        let backup = persist_overlay_plan(&path, &overlay, &plan.text)?;
+        Ok::<_, String>((plan, path, backup))
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))??;
+
+    state_after.load_device_names().map_err(|e| e.to_string())?;
+    state_after.set_device(None).map_err(|e| e.to_string())?;
+    Ok(custom_write_result(plan, &path, backup))
+}
+
+/// Delete every section entry belonging to a logical custom `infoic` device.
+#[tauri::command]
+pub async fn delete_custom_chip_entry(
+    name: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<CustomChipWriteResultDto, String> {
+    let state_after = (*state).clone();
+    let state_write = state_after.clone();
+    let (plan, path, backup) = tokio::task::spawn_blocking(move || {
+        let _overlay_guard = state_write
+            .custom_overlay_lock
+            .lock()
+            .map_err(|e| e.to_string())?;
+        let (path, overlay) = read_custom_infoic_overlay()?;
+        let plan = minipro_core::overlay::prepare_delete(&overlay, &name)?;
+        let backup = persist_overlay_plan(&path, &overlay, &plan.text)?;
+        Ok::<_, String>((plan, path, backup))
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))??;
+
+    state_after.load_device_names().map_err(|e| e.to_string())?;
+    state_after.set_device(None).map_err(|e| e.to_string())?;
+    Ok(custom_write_result(plan, &path, backup))
 }
 
 /// Return expanded programmer details (no USB reconnection required).
@@ -4391,6 +4919,7 @@ fn device_to_dto(dev: &Device, model: Option<ProgrammerModel>) -> DeviceInfoDto 
         protocol_id: dev.protocol_id,
         volatile_sram: dev.is_volatile_sram(),
         warnings: dev.warnings(),
+        custom: dev.custom,
     }
 }
 
