@@ -37,6 +37,7 @@
     clearLogicTestResult,
     identifyResults,
     identifyRunning,
+    customChipIdPrompt,
     clearIdentifyResults,
     doIdentify,
     type FuseValue,
@@ -757,6 +758,11 @@
             logs.info(`Chip ID: ${chipResult.id} (differs from expected ${chipResult.expected} — ${$selectedDevice?.name ?? "the selected device"} is a package-variant entry; the base chip may report a different ID)`);
           } else {
             logs.warn(`Chip ID mismatch: read ${chipResult.id}, expected ${chipResult.expected}`);
+            customChipIdPrompt.set(
+              chipResult.suggestion && !chipResult.suggestion_has_matches && !chipResult.suggestion_unresponsive
+                ? ($selectedDevice?.name ?? null)
+                : null,
+            );
           }
           if (chipResult.suggestion) {
             logs.warn(chipResult.suggestion);

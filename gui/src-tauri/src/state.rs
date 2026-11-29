@@ -1,4 +1,7 @@
-use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc, Mutex};
+use std::{
+    collections::HashSet,
+    sync::{atomic::AtomicBool, atomic::Ordering, Arc, Mutex},
+};
 
 use minipro_core::{
     database::{list_devices, list_devices_for_model, DatabasePaths, DeviceListItem},
@@ -30,6 +33,10 @@ pub struct AppState {
     pub is_running: AtomicBool,
     /// Pre-loaded list of all device names + manufacturers (loaded once at startup).
     pub all_device_names: Mutex<Vec<DeviceListItem>>,
+    /// Lowercase aliases present in the unmerged base database for the same
+    /// model scope as `all_device_names`. Used to distinguish genuinely new
+    /// custom entries from deliberate overrides of built-in entries.
+    pub base_device_names: Mutex<HashSet<String>>,
     /// True when a custom database directory was saved but is no longer
     /// valid (missing or lacks infoic.xml/logicic.xml). The app fell back
     /// to standard search paths; the GUI shows a warning in Settings.
@@ -52,6 +59,7 @@ impl Default for AppState {
             selected_device: Mutex::new(None),
             is_running: AtomicBool::new(false),
             all_device_names: Mutex::new(Vec::new()),
+            base_device_names: Mutex::new(HashSet::new()),
             db_dir_invalid: AtomicBool::new(false),
             custom_overlay_lock: Mutex::new(()),
             download_cancel: AtomicBool::new(false),
@@ -116,6 +124,29 @@ impl AppState {
         Ok(())
     }
 
+    /// Build the lowercase alias set for the unmerged base database using the
+    /// same model scope as the visible device list. Overlay entries whose
+    /// alias occurs here are overrides; the rest are additions.
+    fn base_name_set(
+        db: &DatabasePaths,
+        model: Option<ProgrammerModel>,
+    ) -> Result<HashSet<String>, String> {
+        let base_db = DatabasePaths {
+            infoic: db.infoic.base_source().clone(),
+            logicic: db.logicic.base_source().clone(),
+            algorithms: db.algorithms.clone(),
+        };
+        let items = if let Some(m) = model {
+            list_devices_for_model(&base_db, None, m).map_err(|e| e.to_string())?
+        } else {
+            list_devices(&base_db, None).map_err(|e| e.to_string())?
+        };
+        Ok(items
+            .into_iter()
+            .map(|item| item.name.to_ascii_lowercase())
+            .collect())
+    }
+
     /// Load all device names from the database (called once at startup).
     /// When no programmer is connected, loads devices from all database
     /// sections.  When a programmer is connected, filters to only devices
@@ -132,9 +163,13 @@ impl AppState {
         } else {
             list_devices(db, None).map_err(|e| e.to_string())?
         };
+        let base_names = Self::base_name_set(db, model)?;
         drop(guard);
         let mut guard = self.all_device_names.lock().map_err(|e| e.to_string())?;
         *guard = items;
+        drop(guard);
+        let mut base_guard = self.base_device_names.lock().map_err(|e| e.to_string())?;
+        *base_guard = base_names;
         Ok(())
     }
 
@@ -144,9 +179,13 @@ impl AppState {
         let guard = self.db_paths.lock().map_err(|e| e.to_string())?;
         let db = guard.as_ref().ok_or("Database not loaded")?;
         let items = list_devices_for_model(db, None, model).map_err(|e| e.to_string())?;
+        let base_names = Self::base_name_set(db, Some(model))?;
         drop(guard);
         let mut guard = self.all_device_names.lock().map_err(|e| e.to_string())?;
         *guard = items;
+        drop(guard);
+        let mut base_guard = self.base_device_names.lock().map_err(|e| e.to_string())?;
+        *base_guard = base_names;
         Ok(())
     }
 
@@ -160,5 +199,14 @@ impl AppState {
             .cloned()
             .collect();
         Ok(results)
+    }
+
+    /// True when `name` is a custom entry that shadows an alias in the
+    /// unmerged base database for the currently cached model scope.
+    pub fn is_custom_override(&self, name: &str) -> bool {
+        self.base_device_names
+            .lock()
+            .map(|names| names.contains(&name.to_ascii_lowercase()))
+            .unwrap_or(false)
     }
 }

@@ -3,10 +3,14 @@
   import { invoke } from "@tauri-apps/api/core";
   import { Store } from "@tauri-apps/plugin-store";
   import { selectedDevice, programmer, favorites, toggleFavorite } from "../stores/device";
+  import CustomChipEditor from "./CustomChipEditor.svelte";
+  import { customChipIdPrompt } from "../stores/operations";
 
   interface SearchResult {
     name: string;
     manufacturer: string;
+    custom?: boolean;
+    custom_override?: boolean;
   }
 
   interface SpiAutodetectResult {
@@ -35,6 +39,13 @@
   let autodetectResults = $state<SearchResult[] | null>(null);
   let autodetectJedecId = $state<string | null>(null);
   let autodetectError = $state<string | null>(null);
+  let showCustomEditor = $state(false);
+  let customEditorSeed = $state("");
+
+  function openCustomEditor(seed = "") {
+    customEditorSeed = seed.trim();
+    showCustomEditor = true;
+  }
 
   // Autodetect is supported on TL866A, TL866CS, TL866II+, T48, and T76.
   // T56 still needs a protocol implementation.
@@ -277,6 +288,13 @@
       class="w-full rounded border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-surface-950-50 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
       onkeydown={(e) => { if (e.key === 'Enter') onSearch(); }}
     />
+    <div class="flex justify-end mt-1">
+      <button
+        class="text-xs px-2 py-0.5 opacity-70 hover:opacity-100 border border-surface-200-800 rounded hover:bg-surface-200-800 transition-colors"
+        onclick={() => openCustomEditor(searchQuery)}
+        title="Create or manage user-defined chip entries"
+      >+ Custom</button>
+    </div>
     {#if autodetectSupported}
       <div class="flex items-center gap-2 mt-2">
         <span class="text-xs opacity-60">SPI Auto Detect:</span>
@@ -301,6 +319,15 @@
   </header>
 
   <div class="flex-1 overflow-auto p-2">
+    {#if $customChipIdPrompt}
+      <div class="mb-2 rounded border px-2 py-2 text-xs" style="background: var(--caution-bg); border-color: var(--caution-border); color: var(--caution-text);">
+        <div>Chip ID mismatch with no database match. If this is a compatible second-source part, create a custom entry and test carefully.</div>
+        <div class="mt-1 flex gap-2">
+          <button class="text-primary-500 hover:underline" onclick={() => { openCustomEditor($customChipIdPrompt ?? ""); customChipIdPrompt.set(null); }}>Create custom entry</button>
+          <button class="opacity-70 hover:opacity-100" onclick={() => customChipIdPrompt.set(null)}>Dismiss</button>
+        </div>
+      </div>
+    {/if}
     {#if autodetectResults !== null || autodetectError !== null}
       <div class="mb-3">
         <div class="flex items-center justify-between mb-1">
@@ -322,18 +349,23 @@
         {:else if autodetectResults && autodetectResults.length > 0}
           <ul class="divide-y divide-surface-200-800">
             {#each autodetectResults as item}
-              <li>{@render starRow(item.name, item.manufacturer)}</li>
+              <li>{@render starRow(item.name, item.manufacturer, item.custom ?? false, item.custom_override ?? false)}</li>
             {/each}
           </ul>
         {:else if autodetectJedecId === "0x0000"}
           <p class="text-xs opacity-50 px-1">Make sure a 25xx SPI flash is inserted in the ZIF socket.</p>
         {:else}
-          <p class="text-xs opacity-50 px-1">Try the other pin count option.</p>
+          <div class="px-1 space-y-1">
+            <p class="text-xs opacity-50">Try the other pin count option.</p>
+            <button class="text-xs text-primary-500 hover:underline" onclick={() => openCustomEditor(searchQuery)}>
+              No matching device? Add a custom entry
+            </button>
+          </div>
         {/if}
       </div>
     {/if}
 
-    {#snippet starRow(name: string, manufacturer?: string)}
+    {#snippet starRow(name: string, manufacturer?: string, custom = false, customOverride = false)}
       <div
         class={`w-full text-left py-2 px-3 transition-colors flex items-center gap-2 ${selectedName === name ? 'bg-primary-500/10 border-l-4 border-primary-500' : 'hover:bg-surface-200-800 border-l-4 border-transparent'}`}
         role="button"
@@ -364,7 +396,10 @@
             />
           </svg>
         </button>
-        <span class={`text-sm flex-1 ${selectedName === name ? 'font-semibold' : ''}`}>{name}</span>
+        <span
+          class={`text-sm flex-1 ${selectedName === name ? 'font-semibold' : ''} ${custom ? (customOverride ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400') : ''}`}
+          title={custom ? (customOverride ? 'User-defined override of a built-in entry' : 'User-defined custom entry') : undefined}
+        >{name}</span>
         {#if manufacturer}
           <span class="text-xs opacity-60 truncate max-w-[120px]">{manufacturer}</span>
         {/if}
@@ -397,7 +432,12 @@
       {#if searchQuery.trim().length > 0 && searchQuery.trim().length < 2}
         <p class="text-sm opacity-50 text-center py-8">Keep typing...</p>
       {:else if searchQuery.trim().length >= 2}
-        <p class="text-sm opacity-50 text-center py-8">No results found.</p>
+        <div class="text-center py-8 space-y-2">
+          <p class="text-sm opacity-50">No results found.</p>
+          <button class="btn preset-tonal text-xs px-3 py-1" onclick={() => openCustomEditor(searchQuery)}>
+            Try adding '{searchQuery.trim()}' as a custom entry
+          </button>
+        </div>
       {:else if favoriteItems.length === 0}
         <p class="text-sm opacity-50 text-center py-8">Start typing to search devices...</p>
       {/if}
@@ -419,7 +459,7 @@
       </div>
       <ul class="divide-y divide-surface-200-800">
         {#each displayItems as item}
-          <li>{@render starRow(item.name, item.manufacturer)}</li>
+          <li>{@render starRow(item.name, item.manufacturer, item.custom ?? false, item.custom_override ?? false)}</li>
         {/each}
       </ul>
       {#if viewMode === "paginated" && results.length > PAGE_SIZE}
@@ -442,6 +482,12 @@
       <div class="flex items-center justify-between">
         <span class="font-semibold text-sm">{selectedInfo.name}</span>
       </div>
+      {#if selectedInfo.custom}
+        <div class="text-xs {selectedInfo.custom_override ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'} flex items-center justify-between">
+          <span>{selectedInfo.custom_override ? 'User-defined override' : 'User-defined entry'}</span>
+          <button class="text-primary-500 hover:underline" onclick={() => openCustomEditor(selectedInfo.name)}>Edit</button>
+        </div>
+      {/if}
       <div class="text-xs">{selectedInfo.manufacturer} · {selectedInfo.chip_type} · {selectedInfo.package_type} · {selectedInfo.pin_count} pins</div>
       <div class="text-xs">
         VPP: {selectedInfo.voltages.vpp === "—" || selectedInfo.voltages.vpp === "?" ? selectedInfo.voltages.vpp : `${selectedInfo.voltages.vpp}V`} · VDD: {selectedInfo.voltages.vdd === "—" || selectedInfo.voltages.vdd === "?" ? selectedInfo.voltages.vdd : `${selectedInfo.voltages.vdd}V`} · VCC: {selectedInfo.voltages.vcc === "—" || selectedInfo.voltages.vcc === "?" ? selectedInfo.voltages.vcc : `${selectedInfo.voltages.vcc}V`}
@@ -473,5 +519,9 @@
         </div>
       {/if}
     </footer>
+  {/if}
+
+  {#if showCustomEditor}
+    <CustomChipEditor initialName={customEditorSeed} onClose={() => { showCustomEditor = false; void doSearch(searchQuery); }} />
   {/if}
 </div>

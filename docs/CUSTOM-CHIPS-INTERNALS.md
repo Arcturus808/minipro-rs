@@ -109,8 +109,13 @@ string = clear (zero ID / remove note). Clone defaults a missing ID to zero.
 `attrs` is a list of `{key,value}` numeric overrides restricted by core.
 
 `DeviceInfoDto`, `DeviceSearchResultDto`, and `SpiAutodetectMatchDto` carry
-`custom` provenance for the later badge milestone. The frontend badge UI is
-deliberately not part of M2.
+`custom` provenance. Search/autodetect DTOs also carry `custom_override`.
+That flag is not stored in core: `AppState` maintains a lowercase alias set
+for the unmerged base database in the same model scope as the cached device
+list (`base_device_names`). A custom alias present in that set is an override
+(amber GUI treatment); otherwise it is an addition (green/emerald treatment).
+The base set is recomputed whenever the cached device list is loaded or
+re-filtered by model, including after overlay writes.
 
 ## CLI/TUI verification surface
 
@@ -122,10 +127,50 @@ public path — `list_devices_for_model` (the TUI/CLI list path) followed by
 overlay by overriding the platform data-dir environment variable for the child
 process; do not edit the developer's real overlay for testing.
 
+## GUI editor and badge surface (M3/M4)
+
+`gui/src/lib/components/CustomChipEditor.svelte` is the only frontend editor.
+It deliberately performs no XML surgery; every mutation goes through the
+Tauri commands above. `gui/src/lib/customChips.ts` is the typed invoke
+boundary — keep nested input keys camelCase there (`donorName`, `chipId`,
+`originalName`) because serde uses `rename_all = "camelCase"`.
+
+Frontend behavior worth preserving:
+
+- The editor opens as a modal from `DeviceSelector` (`+ Custom`, empty-search
+  action, SPI-autodetect no-match action, selected custom entry Edit, and the
+  chip-ID-mismatch prompt). It is not a permanent tab.
+- Clone mode ranks donors reactively from the donor query; update mode keeps
+  the donor fixed because electrical parameters must not be silently swapped.
+- Update prepopulates numeric overrides by reading attributes out of the
+  returned raw spans. Empty override fields preserve existing values in an
+  update; the backend currently has no “reset this attribute to donor”
+  operation.
+- Update sends empty `chipId`/`note` strings when the fields are blank —
+  null would mean preserve. Clone sends null and core then defaults the ID
+  to zero.
+- NAND-only geometry inputs are hidden unless the donor section chip type is
+  NAND/eMMC or an existing hand-authored value is present.
+- Voltage display is decoded for the donor summary, but the editor exposes
+  packed `voltages` only as an expert raw override. Do not present that field
+  as a normal user control without implementing per-section, model-correct
+  voltage encoding.
+- The chip-ID button first selects the donor (clone mode) or existing entry
+  (update mode), then reuses the normal selected-device Chip ID operation.
+  The selection change is intentional: chip-ID reads require a real
+  transaction template, and there is no temporary unsaved-device transaction
+  path.
+- `customChipIdPrompt` in `stores/operations.ts` is the cross-component
+  reactive entry point: App sets it when a hard chip-ID mismatch has no
+  database match, and DeviceSelector renders the custom-entry action.
+
+GUI search rows use color plus tooltip rather than width-consuming badges.
+The TUI reserves one column for a single-width `*` suffix on custom entries
+and repeats “user-defined entry” in the selected panel.
+
 ## Deferred / out of scope here
 
-- GUI editor, entry points, help modal (M3)
-- visual badges in search/TUI (M4)
-- end-user documentation (M5)
 - `.ULI` compatibility, export/import sharing, ONFI identification, embedded
   pin maps, logic-vector editor UI
+- friendly per-section VPP/VDD/VCC editing (requires model-correct encoding;
+  raw packed voltage override is expert-only)

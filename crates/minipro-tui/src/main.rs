@@ -523,12 +523,18 @@ fn devices_pane(f: &mut Frame, area: Rect, app: &mut App) {
             let is_fav = app.favorites.iter().any(|f| f.name == d.name);
             let nl = d.name.chars().count();
             let mw = d.manufacturer.chars().count();
-            // star + name + right-aligned mfr. Priority: the full name
-            // over the mfr — the Selected panel always shows both.
-            // A name that still overflows gets a middle ellipsis: the
-            // tail carries the discriminator (@DIP28, (OTP), @TSSOP8).
-            let show_mfr = nl + mw < row_w;
-            let name_w = if show_mfr { row_w - mw - 1 } else { row_w };
+            let custom_w = usize::from(d.custom);
+            // star + name + optional custom marker + right-aligned mfr.
+            // Priority: the full name over the mfr — the Selected panel
+            // always shows both. A name that still overflows gets a middle
+            // ellipsis: the tail carries the discriminator (@DIP28, (OTP),
+            // @TSSOP8).
+            let show_mfr = nl + custom_w + mw < row_w;
+            let name_w = if show_mfr {
+                row_w - mw - 1 - custom_w
+            } else {
+                row_w.saturating_sub(custom_w)
+            };
             let mut spans = vec![
                 sp(if is_fav { "★" } else { " " }, theme::amber()),
                 sp(
@@ -536,6 +542,9 @@ fn devices_pane(f: &mut Frame, area: Rect, app: &mut App) {
                     theme::text(),
                 ),
             ];
+            if d.custom {
+                spans.push(sp("*", theme::green()));
+            }
             if show_mfr {
                 spans.push(sp(d.manufacturer.clone(), theme::dim()));
             }
@@ -610,6 +619,9 @@ fn selected_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         format!(" {}", item.manufacturer),
         theme::dim(),
     )));
+    if item.custom {
+        lines.push(Line::from(sp(" * user-defined entry", theme::green())));
+    }
     match &app.selected {
         Some(d) if d.name == item.name => {
             if d.chip_type == minipro_core::device::ChipType::Logic as u32 {

@@ -1,0 +1,680 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { deselectDevice, selectDevice as selectDeviceStore } from "../stores/device";
+  import { doChipId } from "../stores/operations";
+  import {
+    CUSTOM_SECTIONS,
+    cloneCustomChip,
+    deleteCustomChip,
+    listCustomEntries,
+    rankCustomDonors,
+    updateCustomChip,
+    validateCustomChip,
+    type CustomDonor,
+    type CustomEntry,
+    type ChipFormInput,
+  } from "../customChips";
+
+  let {
+    initialName = "",
+    onClose = () => {},
+  }: {
+    initialName?: string;
+    onClose?: () => void;
+  } = $props();
+
+  const SECTION_LABELS: Record<string, string> = {
+    INFOIC: "TL866A/CS",
+    INFOIC2PLUS: "II+ / T48 / T56",
+    INFOICT76: "T76",
+  };
+  const PARAMS = [
+    ["pulse_delay", "Pulse delay"],
+    ["code_memory_size", "Code memory bytes"],
+    ["data_memory_size", "Data memory bytes"],
+    ["data_memory2_size", "Data memory 2 bytes"],
+    ["page_size", "Page size bytes"],
+    ["pages_per_block", "Pages per block"],
+    ["read_buffer_size", "Read buffer bytes"],
+    ["write_buffer_size", "Write buffer bytes"],
+    ["blank_value", "Blank value"],
+    ["voltages", "Packed voltages (expert)"],
+  ] as const;
+  const NAND_ONLY_PARAMS = new Set(["pages_per_block"]);
+  const XG_VCC: Record<number, string> = {0x00:"5",0x01:"3.3",0x02:"4",0x03:"4.5",0x04:"5.5",0x05:"6.5",0x06:"1.8",0x07:"2.5",0x08:"3",0x09:"1.2",0x0a:"4.75",0x0b:"5.25",0x0c:"5.75",0x0d:"6",0x0e:"6.25"};
+  const TL866A_VCC: Record<number, string> = {0x00:"5",0x01:"4",0x02:"3.3",0x03:"6.5",0x04:"5.5",0x05:"4.5"};
+  const XG_VPP: Record<number, string> = {0x00:"12",0x10:"9",0x20:"9.5",0x30:"10",0x40:"11",0x50:"11.5",0x60:"12.5",0x70:"13",0x80:"13.5",0x90:"14",0xa0:"14.5",0xb0:"15.5",0xc0:"16",0xd0:"16.5",0xe0:"17",0xf0:"18",0xf1:"25",0xf2:"21"};
+  const TL866A_VPP: Record<number, string> = {0x00:"12.5",0x10:"16",0x20:"21",0x30:"13.5",0x40:"10",0x50:"14",0x60:"18",0x70:"17"};
+
+  type LogicalEntry = {
+    name: string;
+    group: string;
+    donor: string;
+    note: string;
+    chipId: string;
+    database: string;
+    sections: string[];
+    rows: CustomEntry[];
+  };
+
+  let mode = $state<"clone" | "update">("clone");
+  let originalName = $state("");
+  let entries = $state<CustomEntry[]>([]);
+  let fileWarnings = $state<string[]>([]);
+  let overlayPath = $state<string | null>(null);
+  let donors = $state<CustomDonor[]>([]);
+  let donorQuery = $state("");
+  let donor = $state<CustomDonor | null>(null);
+  let name = $state("");
+  let group = $state("");
+  let chipId = $state("");
+  let note = $state("");
+  let sections = $state<string[]>(["INFOIC2PLUS"]);
+  let overrides = $state<Record<string, string>>({});
+  let loading = $state(true);
+  let donorLoading = $state(false);
+  let validating = $state(false);
+  let saving = $state(false);
+  let errors = $state<string[]>([]);
+  let warnings = $state<string[]>([]);
+  let status = $state("");
+  let showAdvanced = $state(false);
+  let showHelp = $state(false);
+  let deleteArmed = $state(false);
+  let readingChipId = $state(false);
+
+  let logicalEntries = $derived.by(() => {
+    const map = new Map<string, LogicalEntry>();
+    for (const row of entries) {
+      const key = `${row.database}:${row.name.toLowerCase()}`;
+      const cur = map.get(key) ?? {
+        name: row.name,
+        group: row.group,
+        donor: row.donor ?? "",
+        note: row.note ?? "",
+        chipId: row.chip_id ?? "",
+        database: row.database,
+        sections: [],
+        rows: [],
+      };
+      if (!cur.sections.includes(row.section)) cur.sections.push(row.section);
+      cur.rows.push(row);
+      if (!cur.donor && row.donor) cur.donor = row.donor;
+      if (!cur.note && row.note) cur.note = row.note;
+      if (!cur.chipId && row.chip_id) cur.chipId = row.chip_id;
+      map.set(key, cur);
+    }
+    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+  });
+
+  let donorSectionNames = $derived(new Set((donor?.sections ?? []).map((s) => s.section)));
+  let summarySections = $derived(
+    (donor?.sections ?? []).filter((s) => sections.includes(s.section)),
+  );
+  let primarySection = $derived(summarySections[0] ?? donor?.sections[0] ?? null);
+  let capacityText = $derived.by(() => {
+    const bytes = primarySection?.code_memory_size ?? 0;
+    if (!bytes) return "unknown capacity";
+    if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(bytes % (1024 * 1024) ? 1 : 0)} MB`;
+    return `${Math.round(bytes / 1024)} KB`;
+  });
+  let voltageText = $derived.by(() => {
+    if (!primarySection) return "voltages unknown";
+    const raw = primarySection.voltages;
+    const tl866a = primarySection.section === "INFOIC";
+    const vccTable = tl866a ? TL866A_VCC : XG_VCC;
+    const vppTable = tl866a ? TL866A_VPP : XG_VPP;
+    const fmt = (table: Record<number, string>, code: number) => table[code] ? `${table[code]}V` : `code 0x${code.toString(16)}`;
+    return `VCC ${fmt(vccTable, (raw >> 8) & 0x0f)} · VDD ${fmt(vccTable, (raw >> 12) & 0x0f)} · VPP ${fmt(vppTable, raw & 0xff)}`;
+  });
+  let canSave = $derived(
+    !saving &&
+      name.trim().length > 0 &&
+      group.trim().length > 0 &&
+      sections.length > 0 &&
+      (mode === "update" || donor !== null),
+  );
+
+  function resetClone(query = "") {
+    mode = "clone";
+    originalName = "";
+    donor = null;
+    donorQuery = query;
+    name = query;
+    group = "";
+    chipId = "";
+    note = "";
+    sections = ["INFOIC2PLUS"];
+    overrides = {};
+    errors = [];
+    warnings = [];
+    status = "";
+    deleteArmed = false;
+  }
+
+  async function loadEntries() {
+    const result = await listCustomEntries();
+    entries = result.entries;
+    fileWarnings = result.warnings;
+    overlayPath = result.infoic_path;
+  }
+
+  async function rankDonors() {
+    const q = donorQuery.trim();
+    if (!q) {
+      donors = [];
+      return;
+    }
+    donorLoading = true;
+    try {
+      donors = await rankCustomDonors(q, 10);
+    } catch (e) {
+      errors = [String(e)];
+    } finally {
+      donorLoading = false;
+    }
+  }
+
+  function chooseDonor(d: CustomDonor) {
+    donor = d;
+    donorQuery = d.name;
+    if (!group.trim()) group = d.manufacturer;
+    const available = d.sections.map((s) => s.section);
+    sections = sections.filter((s) => available.includes(s));
+    if (sections.length === 0 && available.length > 0) sections = [available[0]];
+    errors = [];
+  }
+
+  function overridesFromSpans(rows: CustomEntry[]): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [key] of PARAMS) {
+      for (const row of rows) {
+        const match = row.span.match(new RegExp(`${key}="([^"]*)"`));
+        if (match) {
+          out[key] = match[1];
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  function selectLogical(entry: LogicalEntry) {
+    mode = "update";
+    originalName = entry.name;
+    name = entry.name;
+    group = entry.group;
+    chipId = entry.chipId;
+    note = entry.note;
+    donorQuery = entry.donor;
+    donor = null;
+    sections = entry.sections.filter((s) => CUSTOM_SECTIONS.includes(s as any));
+    overrides = overridesFromSpans(entry.rows);
+    errors = [];
+    warnings = [];
+    status = "";
+    deleteArmed = false;
+    if (entry.donor) void rankDonors();
+  }
+
+  function formInput(): ChipFormInput {
+    return {
+      donorName: donor?.name ?? donorQuery.trim(),
+      originalName,
+      sections,
+      group: group.trim(),
+      name: name.trim(),
+      chipId: chipId.trim() ? chipId.trim() : mode === "update" ? "" : null,
+      note: note.trim() ? note.trim() : mode === "update" ? "" : null,
+      attrs: PARAMS
+        .map(([key]) => ({ key, value: (overrides[key] ?? "").trim() }))
+        .filter((a) => a.value.length > 0),
+    };
+  }
+
+  async function validateNow(silent = true): Promise<boolean> {
+    if (!name.trim() || !group.trim() || sections.length === 0) return false;
+    if (mode === "clone" && !donor) return false;
+    validating = true;
+    try {
+      const result = await validateCustomChip(mode, formInput());
+      errors = result.errors;
+      warnings = result.warnings;
+      return result.valid;
+    } catch (e) {
+      if (!silent) errors = [String(e)];
+      return false;
+    } finally {
+      validating = false;
+    }
+  }
+
+  async function readInsertedChipId() {
+    readingChipId = true;
+    errors = [];
+    try {
+      const target = mode === "clone" ? donor?.name : originalName;
+      if (!target) {
+        errors = ["Choose a donor before reading the inserted chip ID."];
+        return;
+      }
+      // The ID command needs a transaction template. Use the donor for a new
+      // clone, or the existing overlay entry when editing one.
+      await selectDeviceStore(target);
+      const result = await doChipId("zif", true);
+      if (result) chipId = result.id;
+    } catch (e) {
+      errors = [String(e)];
+    } finally {
+      readingChipId = false;
+    }
+  }
+
+  async function save() {
+    saving = true;
+    errors = [];
+    warnings = [];
+    status = "";
+    try {
+      if (!(await validateNow(false))) {
+        if (errors.length === 0) errors = ["Fix the highlighted form errors before saving."];
+        return;
+      }
+      const input = formInput();
+      const result = mode === "clone"
+        ? await cloneCustomChip(input)
+        : await updateCustomChip(originalName, input);
+      warnings = result.warnings;
+      status = `${mode === "clone" ? "Created" : "Updated"} ${result.entries.length} section entr${result.entries.length === 1 ? "y" : "ies"}${result.backup ? `; malformed original backed up` : ""}`;
+      await deselectDevice();
+      await loadEntries();
+      if (result.entries[0]) {
+        mode = "update";
+        originalName = result.entries[0].name;
+      }
+    } catch (e) {
+      errors = [String(e)];
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function removeEntry() {
+    if (!deleteArmed) {
+      deleteArmed = true;
+      return;
+    }
+    saving = true;
+    errors = [];
+    try {
+      const result = await deleteCustomChip(originalName);
+      warnings = result.warnings;
+      const message = `Deleted ${result.removed} section entr${result.removed === 1 ? "y" : "ies"}`;
+      await deselectDevice();
+      await loadEntries();
+      resetClone(name);
+      status = message;
+    } catch (e) {
+      errors = [String(e)];
+    } finally {
+      saving = false;
+      deleteArmed = false;
+    }
+  }
+
+  function toggleSection(section: string) {
+    sections = sections.includes(section)
+      ? sections.filter((s) => s !== section)
+      : [...sections, section].sort((a, b) => CUSTOM_SECTIONS.indexOf(a as any) - CUSTOM_SECTIONS.indexOf(b as any));
+  }
+
+  $effect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (showHelp) showHelp = false;
+        else onClose();
+      }
+    };
+    document.addEventListener("keydown", handler);
+    return () => document.removeEventListener("keydown", handler);
+  });
+
+  let rankTimer: ReturnType<typeof setTimeout> | null = null;
+  $effect(() => {
+    const q = donorQuery;
+    if (rankTimer) clearTimeout(rankTimer);
+    rankTimer = setTimeout(() => void rankDonors(), 300);
+    return () => { if (rankTimer) clearTimeout(rankTimer); };
+  });
+
+  let validateTimer: ReturnType<typeof setTimeout> | null = null;
+  $effect(() => {
+    void name; void group; void chipId; void note; void sections; void overrides; void donor;
+    if (validateTimer) clearTimeout(validateTimer);
+    validateTimer = setTimeout(() => void validateNow(), 700);
+    return () => { if (validateTimer) clearTimeout(validateTimer); };
+  });
+
+  onMount(async () => {
+    loading = true;
+    if (initialName) {
+      donorQuery = initialName;
+      name = initialName;
+    }
+    try {
+      await loadEntries();
+      await rankDonors();
+    } catch (e) {
+      errors = [String(e)];
+    } finally {
+      loading = false;
+    }
+  });
+</script>
+
+<div class="custom-modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+  <div class="custom-modal" role="dialog" aria-modal="true" aria-label="Custom chip editor">
+    <div class="flex items-center justify-between px-4 py-3 border-b border-surface-200-800">
+      <div>
+        <h2 class="text-base font-semibold">Custom Chip Entries</h2>
+        <p class="text-xs opacity-60">Clone a compatible donor without replacing the vendor database</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button class="btn preset-tonal text-xs px-2 py-1" onclick={() => showHelp = true} title="Custom chip help">?</button>
+        <button class="text-lg opacity-60 hover:opacity-100 px-2" onclick={onClose} title="Close">✕</button>
+      </div>
+    </div>
+
+    {#if loading}
+      <div class="p-8 text-sm opacity-60">Loading custom entries…</div>
+    {:else}
+      <div class="editor-body">
+        <aside class="entry-list">
+          <button class="btn preset-filled-primary-500 text-xs w-full py-2" onclick={() => resetClone(initialName)}>+ New custom entry</button>
+          <div class="text-xs font-semibold uppercase tracking-wide opacity-60 mt-3 mb-1">Existing entries</div>
+          {#if logicalEntries.length === 0}
+            <p class="text-xs opacity-50 py-3">No custom entries yet.</p>
+          {:else}
+            {#each logicalEntries as entry (entry.database + entry.name)}
+              <button
+                class="entry-row {mode === 'update' && originalName === entry.name ? 'entry-row-active' : ''}"
+                onclick={() => selectLogical(entry)}
+                disabled={entry.database !== 'infoic'}
+                title={entry.database !== 'infoic' ? 'Logic vector entries are read-only in this editor' : 'Edit entry'}
+              >
+                <span class="font-mono text-xs font-semibold truncate">{entry.name}</span>
+                <span class="text-[10px] opacity-60 truncate">{entry.group} · {entry.sections.length} section{entry.sections.length === 1 ? '' : 's'}{entry.database !== 'infoic' ? ' · logic' : ''}</span>
+              </button>
+            {/each}
+          {/if}
+          {#if overlayPath}
+            <div class="mt-auto pt-3 text-[10px] opacity-45 break-all">{overlayPath}</div>
+          {/if}
+        </aside>
+
+        <main class="editor-main">
+          {#if fileWarnings.length > 0}
+            <div class="notice caution">{#each fileWarnings as w}<div>{w}</div>{/each}</div>
+          {/if}
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <label class="field md:col-span-2">
+              <span>Donor device</span>
+              <input bind:value={donorQuery} disabled={mode === 'update'} placeholder="Start typing a similar built-in device…" />
+              {#if mode === 'update'}<small>The donor is fixed after cloning.</small>{/if}
+            </label>
+
+            {#if mode === 'clone'}
+              <div class="md:col-span-2 donor-box">
+                {#if donorLoading}
+                  <div class="text-xs opacity-50 p-2">Ranking donors…</div>
+                {:else if donors.length === 0}
+                  <div class="text-xs opacity-50 p-2">No structurally similar donor found. The firmware may not support this chip class.</div>
+                {:else}
+                  {#each donors as d (d.name)}
+                    <button class="donor-row {donor?.name === d.name ? 'donor-active' : ''}" onclick={() => chooseDonor(d)}>
+                      <span class="font-mono text-xs font-semibold">{d.name}</span>
+                      <span class="text-xs opacity-60">{d.manufacturer}</span>
+                      <span class="ml-auto text-[10px] opacity-50">score {d.score}</span>
+                    </button>
+                  {/each}
+                {/if}
+              </div>
+            {/if}
+
+            <label class="field">
+              <span>Device name / aliases</span>
+              <input bind:value={name} placeholder="XM25QH32B, XM25QH32B-ALT" />
+              <small>Comma-separated aliases; first is primary.</small>
+            </label>
+            <label class="field">
+              <span>Manufacturer / group</span>
+              <input bind:value={group} placeholder="XMC" />
+            </label>
+            <label class="field">
+              <span>Expected chip ID</span>
+              <input bind:value={chipId} placeholder="0x00000000 until measured" />
+              <small>
+                Blank saves zero. <button type="button" class="text-primary-500 hover:underline disabled:opacity-40" disabled={readingChipId || (mode === "clone" && !donor)} onclick={readInsertedChipId}>Read ID from inserted chip</button>
+                {#if mode === "clone" && !donor}<span class="opacity-50"> (choose a donor first)</span>{/if}
+              </small>
+            </label>
+            <label class="field">
+              <span>Note</span>
+              <input bind:value={note} placeholder="Second-source part, board reference…" />
+            </label>
+          </div>
+
+          <div class="mt-3">
+            <div class="text-xs font-semibold mb-1">Supported programmer families</div>
+            <div class="flex flex-wrap gap-3">
+              {#each CUSTOM_SECTIONS as section}
+                {@const available = mode === 'update' || donorSectionNames.size === 0 || donorSectionNames.has(section)}
+                <label class="flex items-center gap-2 text-xs {available ? '' : 'opacity-40'}">
+                  <input type="checkbox" checked={sections.includes(section)} disabled={!available} onchange={() => toggleSection(section)} />
+                  {SECTION_LABELS[section]} <span class="opacity-50">({section})</span>
+                </label>
+              {/each}
+            </div>
+          </div>
+
+          {#if donor}
+            <div class="notice info">
+              Donor summary: {capacityText}, {primarySection?.pin_count ?? "?"} pins, {voltageText},
+              protocol 0x{(primarySection?.protocol_id ?? 0).toString(16)},
+              {summarySections.length} selected section{summarySections.length === 1 ? "" : "s"}.
+              Protocol, pin routing, package, flags, and unknown attributes are copied unchanged.
+            </div>
+          {/if}
+
+          <div class="mt-3 border border-surface-200-800 rounded">
+            <button class="w-full text-left px-3 py-2 text-xs font-semibold" onclick={() => showAdvanced = !showAdvanced}>
+              {showAdvanced ? "▾" : "▸"} Parameter overrides <span class="font-normal opacity-60">(empty fields {mode === "update" ? "keep their current values" : "inherit the donor"})</span>
+            </button>
+            {#if showAdvanced}
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2 p-3 border-t border-surface-200-800">
+                {#each PARAMS as [key, label]}
+                  {@const nandOnly = NAND_ONLY_PARAMS.has(key)}
+                  {@const isNandDonor = primarySection?.chip_type === 6 || primarySection?.chip_type === 7}
+                  {#if !nandOnly || isNandDonor || (overrides[key] ?? "") !== ""}
+                    <label class="field compact">
+                      <span>{label}</span>
+                      <input value={overrides[key] ?? ""} oninput={(e) => overrides = { ...overrides, [key]: e.currentTarget.value }} placeholder="decimal or 0x hex" />
+                    </label>
+                  {/if}
+                {/each}
+                <p class="text-[11px] opacity-60 md:col-span-2">
+                  Voltage encodings are model-specific. The packed voltages field is exposed only for expert use;
+                  incorrect values can select incorrect programming voltages.
+                </p>
+              </div>
+            {/if}
+          </div>
+
+          {#if errors.length > 0}
+            <div class="notice error">{#each errors as e}<div>{e}</div>{/each}</div>
+          {/if}
+          {#if warnings.length > 0}
+            <div class="notice caution">{#each warnings as w}<div>{w}</div>{/each}</div>
+          {/if}
+          {#if status}
+            <div class="notice success">{status}</div>
+          {/if}
+
+          <div class="flex items-center gap-2 mt-4 pt-3 border-t border-surface-200-800">
+            <button class="btn preset-filled-primary-500 text-sm px-4 py-2" disabled={!canSave} onclick={save}>
+              {saving ? "Saving…" : validating ? "Validating…" : mode === 'clone' ? "Create entry" : "Save changes"}
+            </button>
+            {#if mode === 'update'}
+              <button class="btn preset-tonal text-sm px-3 py-2 text-error-500" disabled={saving} onclick={removeEntry}>
+                {deleteArmed ? "Confirm delete" : "Delete entry"}
+              </button>
+            {/if}
+            <button class="btn preset-tonal text-sm px-3 py-2 ml-auto" onclick={onClose}>Close</button>
+          </div>
+        </main>
+      </div>
+    {/if}
+
+    {#if showHelp}
+      <div class="help-backdrop" onclick={(e) => { if (e.target === e.currentTarget) showHelp = false; }} role="presentation">
+        <div class="help-modal">
+          <div class="flex justify-between items-center mb-3">
+            <h3 class="font-semibold">About custom chip entries</h3>
+            <button onclick={() => showHelp = false} class="opacity-60 hover:opacity-100">✕</button>
+          </div>
+          <div class="space-y-3 text-xs leading-relaxed opacity-85">
+            <p>Custom entries describe variants of chips the programmer already knows how to talk to. They cannot add support for an arbitrary chip family: algorithms and pin routing live in the programmer firmware or FPGA bitstream.</p>
+            <p><strong>Choose the donor carefully.</strong> Package, pin count, memory class, and capacity should match. The editor copies protocol, pin routing, package flags, and unknown donor attributes unchanged.</p>
+            <p><strong>Test before relying on an entry.</strong> XGPro's documented workflow is donor selection, ID check disabled or zeroed, a careful program/read test, then record the real chip ID. A zero chip ID prevents an unedited clone from passing an ID check against the wrong silicon.</p>
+            <p><strong>Name collisions are intentional overrides.</strong> A custom entry shadows a built-in device with the same alias because first match wins.</p>
+            <p>Overlay files live in the per-user data directory and are merged over whichever base database is active. Writes are atomic; malformed hand-edits are backed up before modification.</p>
+          </div>
+        </div>
+      </div>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .custom-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.45);
+    padding: 20px;
+  }
+  .custom-modal {
+    position: relative;
+    width: min(1120px, 96vw);
+    height: min(780px, 92vh);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: 8px;
+    border: 1px solid var(--modal-border-color);
+    background: var(--bg-color);
+    color: var(--modal-text-color);
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.35);
+  }
+  .editor-body {
+    min-height: 0;
+    flex: 1;
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+  .entry-list {
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px;
+    border-right: 1px solid var(--modal-border-color);
+  }
+  .entry-row {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    width: 100%;
+    padding: 6px 8px;
+    border-radius: 5px;
+    text-align: left;
+  }
+  .entry-row:hover:not(:disabled), .entry-row-active { background: rgba(59, 130, 246, 0.12); }
+  .entry-row:disabled { opacity: 0.45; }
+  .editor-main {
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px;
+  }
+  .field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+  .field span { font-weight: 600; opacity: 0.75; }
+  .field small { font-size: 10px; opacity: 0.5; }
+  .field input {
+    width: 100%;
+    border: 1px solid var(--modal-border-color);
+    border-radius: 5px;
+    padding: 6px 8px;
+    background: transparent;
+    color: inherit;
+  }
+  .field input:disabled { opacity: 0.55; }
+  .field.compact input { padding: 4px 7px; font-size: 11px; }
+  .donor-box {
+    max-height: 145px;
+    overflow-y: auto;
+    border: 1px solid var(--modal-border-color);
+    border-radius: 5px;
+  }
+  .donor-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--modal-border-color);
+    text-align: left;
+  }
+  .donor-row:hover, .donor-active { background: rgba(59, 130, 246, 0.12); }
+  .notice {
+    margin-top: 10px;
+    padding: 8px 10px;
+    border-radius: 5px;
+    font-size: 11px;
+    line-height: 1.35;
+  }
+  .notice.info { background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.25); }
+  .notice.caution { background: var(--caution-bg); border: 1px solid var(--caution-border); color: var(--caution-text); }
+  .notice.error { background: rgba(220, 38, 38, 0.1); border: 1px solid rgba(220, 38, 38, 0.25); color: #dc2626; }
+  .notice.success { background: rgba(34, 197, 94, 0.1); border: 1px solid rgba(34, 197, 94, 0.25); color: #16a34a; }
+  .help-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.35);
+  }
+  .help-modal {
+    width: min(520px, 90%);
+    max-height: 80%;
+    overflow-y: auto;
+    padding: 18px;
+    border-radius: 7px;
+    border: 1px solid var(--modal-border-color);
+    background: var(--bg-color);
+    color: var(--modal-text-color);
+    box-shadow: 0 6px 22px rgba(0,0,0,0.3);
+  }
+  @media (max-width: 760px) {
+    .editor-body { grid-template-columns: 1fr; }
+    .entry-list { max-height: 160px; border-right: none; border-bottom: 1px solid var(--modal-border-color); }
+  }
+</style>

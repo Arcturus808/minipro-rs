@@ -656,29 +656,46 @@ pub fn find_devices_by_chip_id(
 /// names with a "+N more" suffix. `pin_count` filters to the selected
 /// device's package first; a wildcard retry widens the net when nothing
 /// matches — the same die ships in multiple packages under one chip ID.
-pub fn chip_id_mismatch_note(
+pub struct ChipIdMismatchNote {
+    /// User-facing explanatory note.
+    pub message: String,
+    /// True when at least one database device carries the read ID.
+    pub has_matches: bool,
+    /// True when the read value indicates no chip response rather than a real ID.
+    pub unresponsive: bool,
+}
+
+/// Structured form of [`chip_id_mismatch_note`], for frontends that need to
+/// distinguish “no database match” from a bad-contact/unresponsive read.
+pub fn chip_id_mismatch_info(
     paths: &DatabasePaths,
     actual: u32,
     pin_count: u8,
     model: ProgrammerModel,
-) -> Option<String> {
+) -> Option<ChipIdMismatchNote> {
     // Unresponsive reads: 0x0 and any-width all-ones (0xFF, 0xFFFF, …) —
     // MISO held low / floating high, not a real identifier.
     if actual == 0 || actual.checked_add(1).is_none_or(|v| v.is_power_of_two()) {
-        return Some(format!(
-            "Note: chip ID {actual:#010x} means the chip did not answer the ID \
-             command — check seating and pin contact (or the chip may be dead)"
-        ));
+        return Some(ChipIdMismatchNote {
+            message: format!(
+                "Note: chip ID {actual:#010x} means the chip did not answer the ID                  command — check seating and pin contact (or the chip may be dead)"
+            ),
+            has_matches: false,
+            unresponsive: true,
+        });
     }
     let mut matches = find_devices_by_chip_id(paths, actual, pin_count, model).unwrap_or_default();
     if matches.is_empty() {
         matches = find_devices_by_chip_id(paths, actual, 0, model).unwrap_or_default();
     }
     if matches.is_empty() {
-        return Some(format!(
-            "Note: no database device matches chip ID {actual:#010x} — \
-             unsupported part, or a bad contact produced a wrong ID"
-        ));
+        return Some(ChipIdMismatchNote {
+            message: format!(
+                "Note: no database device matches chip ID {actual:#010x} —                  unsupported part, or a bad contact produced a wrong ID"
+            ),
+            has_matches: false,
+            unresponsive: false,
+        });
     }
     const MAX_SHOWN: usize = 6;
     let names: Vec<&str> = matches
@@ -692,11 +709,23 @@ pub fn chip_id_mismatch_note(
     } else {
         String::new()
     };
-    Some(format!(
-        "Note: read ID {actual:#010x} matches: {}{suffix} — \
-         select the matching device and retry",
-        names.join(", ")
-    ))
+    Some(ChipIdMismatchNote {
+        message: format!(
+            "Note: read ID {actual:#010x} matches: {}{suffix} —              select the matching device and retry",
+            names.join(", ")
+        ),
+        has_matches: true,
+        unresponsive: false,
+    })
+}
+
+pub fn chip_id_mismatch_note(
+    paths: &DatabasePaths,
+    actual: u32,
+    pin_count: u8,
+    model: ProgrammerModel,
+) -> Option<String> {
+    chip_id_mismatch_info(paths, actual, pin_count, model).map(|info| info.message)
 }
 
 /// Pin-contact test configuration for a chip, parsed from the `<maps>` section
@@ -2312,6 +2341,10 @@ mod tests {
             note.contains("select the matching device"),
             "note is actionable: {note}"
         );
+        let info = chip_id_mismatch_info(&paths, 0xef4014, 8, ProgrammerModel::Tl866iiPlus)
+            .expect("structured note");
+        assert!(info.has_matches);
+        assert!(!info.unresponsive);
     }
 
     #[test]
@@ -2334,6 +2367,10 @@ mod tests {
         let note = chip_id_mismatch_note(&paths, 0xdeadbe, 8, ProgrammerModel::Tl866iiPlus)
             .expect("note for an unknown ID");
         assert!(note.contains("no database device matches"), "{note}");
+        let info = chip_id_mismatch_info(&paths, 0xdeadbe, 8, ProgrammerModel::Tl866iiPlus)
+            .expect("structured note");
+        assert!(!info.has_matches);
+        assert!(!info.unresponsive);
     }
 
     #[test]
@@ -2343,6 +2380,10 @@ mod tests {
             let note = chip_id_mismatch_note(&paths, id, 8, ProgrammerModel::Tl866iiPlus)
                 .expect("note for stuck ID");
             assert!(note.contains("did not answer"), "id {id:#x}: {note}");
+            let info = chip_id_mismatch_info(&paths, id, 8, ProgrammerModel::Tl866iiPlus)
+                .expect("structured note");
+            assert!(!info.has_matches);
+            assert!(info.unresponsive);
         }
     }
 

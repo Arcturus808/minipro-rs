@@ -10,8 +10,8 @@ use std::sync::Arc;
 use minipro_core::{
     batch::{patch_serial, SerialChecksum, SerialConfig, SerialEndian, SerialFormat},
     database::{
-        chip_id_mismatch_note, find_device, find_device_any, get_pin_map, list_devices_by_model,
-        DatabasePaths,
+        chip_id_mismatch_info, chip_id_mismatch_note, find_device, find_device_any, get_pin_map,
+        list_devices_by_model, DatabasePaths,
     },
     device::{ChipType, Device, PackageDetails, ProgrammerModel, Voltages},
     operations::{
@@ -320,6 +320,8 @@ pub struct DeviceInfoDto {
     /// True when this device came from the user's overlay database rather
     /// than the vendor/bundled base database.
     custom: bool,
+    /// True when this custom entry shadows a built-in alias in the base database.
+    custom_override: bool,
 }
 
 // ── Custom chip overlay DTOs ────────────────────────────────────────────────
@@ -1254,6 +1256,8 @@ pub struct DeviceSearchResultDto {
     manufacturer: String,
     /// True for entries supplied by the user's custom overlay database.
     custom: bool,
+    /// True when this custom entry shadows a built-in alias in the base database.
+    custom_override: bool,
 }
 
 /// Search devices by optional query string.
@@ -1270,10 +1274,14 @@ pub async fn search_devices(
     let items = state.search_device_names(&filter)?;
     Ok(items
         .into_iter()
-        .map(|item| DeviceSearchResultDto {
-            name: item.name,
-            manufacturer: item.manufacturer,
-            custom: item.custom,
+        .map(|item| {
+            let custom_override = item.custom && state.is_custom_override(&item.name);
+            DeviceSearchResultDto {
+                name: item.name,
+                manufacturer: item.manufacturer,
+                custom: item.custom,
+                custom_override,
+            }
         })
         .collect())
 }
@@ -1419,7 +1427,7 @@ pub async fn select_device(
     };
 
     let name_clone = name.clone();
-    let (dto, device) = tokio::task::spawn_blocking(move || {
+    let (mut dto, device) = tokio::task::spawn_blocking(move || {
         let dev = if let Some(m) = model {
             find_device(&db, &name_clone, m).map_err(|e| e.to_string())?
         } else {
@@ -1429,6 +1437,8 @@ pub async fn select_device(
     })
     .await
     .map_err(|e| format!("Task panicked: {}", e))??;
+
+    dto.custom_override = dto.custom && state.is_custom_override(&dto.name);
 
     for w in &dto.warnings {
         emit_log(&window, "warn", w);
@@ -2759,6 +2769,10 @@ pub struct ChipIdResultDto {
     revision: Option<u8>,
     is_variant: bool,
     suggestion: Option<String>,
+    /// True when the suggestion names database devices carrying the read ID.
+    suggestion_has_matches: bool,
+    /// True when the read value means no chip response, not a real identifier.
+    suggestion_unresponsive: bool,
 }
 
 /// Read the chip ID.
@@ -2804,12 +2818,12 @@ pub async fn do_chip_id(
             let width = (info.bytes * 2) as usize;
             // Surface the lookup on a real mismatch — and on a read with no
             // expected value, where it doubles as "what did the ID match".
-            let suggestion = if !info.is_match || (info.expected == 0 && info.id != 0) {
+            let suggestion_info = if !info.is_match || (info.expected == 0 && info.id != 0) {
                 let pin_count = handle
                     .device()
                     .map(|d| d.package_details.pin_count)
                     .unwrap_or(0);
-                chip_id_mismatch_note(&db_paths, info.id, pin_count, handle.info.model)
+                chip_id_mismatch_info(&db_paths, info.id, pin_count, handle.info.model)
             } else {
                 None
             };
@@ -2819,7 +2833,15 @@ pub async fn do_chip_id(
                 is_match: info.is_match,
                 revision: info.revision,
                 is_variant: info.is_variant,
-                suggestion,
+                suggestion: suggestion_info.as_ref().map(|note| note.message.clone()),
+                suggestion_has_matches: suggestion_info
+                    .as_ref()
+                    .map(|note| note.has_matches)
+                    .unwrap_or(false),
+                suggestion_unresponsive: suggestion_info
+                    .as_ref()
+                    .map(|note| note.unresponsive)
+                    .unwrap_or(false),
             })
         })();
 
@@ -3362,6 +3384,8 @@ pub struct SpiAutodetectMatchDto {
     pub manufacturer: String,
     /// True for entries supplied by the user's custom overlay database.
     pub custom: bool,
+    /// True when this custom entry shadows a built-in alias in the base database.
+    pub custom_override: bool,
 }
 
 #[derive(Serialize)]
@@ -3466,10 +3490,14 @@ pub async fn do_spi_autodetect(
             let matches = autodetect
                 .matches
                 .into_iter()
-                .map(|item| SpiAutodetectMatchDto {
-                    name: item.name,
-                    manufacturer: item.manufacturer,
-                    custom: item.custom,
+                .map(|item| {
+                    let custom_override = item.custom && state_task.is_custom_override(&item.name);
+                    SpiAutodetectMatchDto {
+                        name: item.name,
+                        manufacturer: item.manufacturer,
+                        custom: item.custom,
+                        custom_override,
+                    }
                 })
                 .collect();
             Ok::<SpiAutodetectResultDto, String>(SpiAutodetectResultDto {
@@ -4920,6 +4948,7 @@ fn device_to_dto(dev: &Device, model: Option<ProgrammerModel>) -> DeviceInfoDto 
         volatile_sram: dev.is_volatile_sram(),
         warnings: dev.warnings(),
         custom: dev.custom,
+        custom_override: false,
     }
 }
 
