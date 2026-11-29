@@ -367,8 +367,8 @@ impl std::fmt::Display for OverlayWarning {
         match self {
             OverlayWarning::DonorMissing { entry, donor } => write!(
                 f,
-                "custom entry '{entry}': donor '{donor}' no longer exists in the \
-                 database — re-clone the entry from a current device"
+                "custom entry '{entry}': source device '{donor}' no longer exists in the \
+                 database — recreate the entry from a current device"
             ),
             OverlayWarning::DonorPinMapDrift {
                 entry,
@@ -377,9 +377,9 @@ impl std::fmt::Display for OverlayWarning {
                 donor_pin_map,
             } => write!(
                 f,
-                "custom entry '{entry}': database update changed donor '{donor}' \
-                 pin routing (entry cloned with pin_map {entry_pin_map}, donor now \
-                 uses {donor_pin_map}) — re-clone the entry before use"
+                "custom entry '{entry}': database update changed source device '{donor}' \
+                 pin routing (entry copied with pin_map {entry_pin_map}, source now \
+                 uses {donor_pin_map}) — recreate the entry before use"
             ),
         }
     }
@@ -547,7 +547,7 @@ mod validation_tests {
             &w[0],
             OverlayWarning::DonorPinMapDrift { entry, .. } if entry == "XM25QH32B"
         ));
-        assert!(w[0].to_string().contains("re-clone"));
+        assert!(w[0].to_string().contains("recreate"));
     }
 
     #[test]
@@ -1251,6 +1251,18 @@ pub fn donor_score(query: &str, candidate: &str) -> u32 {
         }
     }
 
+    let q_base = q.split('@').next().unwrap_or("");
+    let c_base = c.split('@').next().unwrap_or("");
+    if c == q {
+        score += 30;
+    } else if !q_base.is_empty() && c_base == q_base {
+        score += 18;
+    } else if !q_base.is_empty() && c_base.starts_with(q_base) {
+        score += 10;
+    } else if !c_base.is_empty() && q_base.starts_with(c_base) {
+        score += 6;
+    }
+
     // Shared prefix length (vendor family naming) — capped contribution.
     let shared = q.chars().zip(c.chars()).take_while(|(a, b)| a == b).count() as u32;
     score += shared.min(6);
@@ -1292,7 +1304,11 @@ pub fn rank_donors(query: &str, candidates: &[String]) -> Vec<(String, u32)> {
             }
         })
         .collect();
-    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    scored.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.len().cmp(&b.0.len()))
+            .then_with(|| a.0.cmp(&b.0))
+    });
     scored
 }
 
@@ -1518,7 +1534,12 @@ pub fn rank_base_donors(base: &str, query: &str, limit: usize) -> Vec<RankedDono
         row.sections
             .sort_by(|a, b| section_order(&a.section).cmp(&section_order(&b.section)));
     }
-    rows.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name.cmp(&b.name)));
+    rows.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.name.len().cmp(&b.name.len()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     if limit > 0 {
         rows.truncate(limit);
     }
@@ -1864,7 +1885,7 @@ pub fn prepare_clone(
     overlay: &str,
     spec: &CloneSpec,
 ) -> Result<OverlayWritePlan, String> {
-    validate_text_field("donor name", &spec.donor)?;
+    validate_text_field("source device name", &spec.donor)?;
     let (sections, aliases, attrs) = validate_common(
         &spec.sections,
         &spec.group,
@@ -1886,7 +1907,7 @@ pub fn prepare_clone(
         let (donor_span, _donor_group) = extract_donor_span(base, section, &spec.donor)
             .ok_or_else(|| {
                 format!(
-                    "donor '{}' not found in database section {section}",
+                    "source device '{}' not found in database section {section}",
                     spec.donor
                 )
             })?;
@@ -2040,7 +2061,7 @@ pub fn prepare_update(
                 ));
             };
             let (donor_span, _) = extract_donor_span(base, section, donor).ok_or_else(|| {
-                format!("donor '{donor}' not found in database section {section}")
+                format!("source device '{donor}' not found in database section {section}")
             })?;
             let chip_id = spec.chip_id.clone().or_else(|| existing_chip_id.clone());
             let note = spec.note.clone().or_else(|| existing_note.clone());
@@ -2428,6 +2449,48 @@ mod write_path_tests {
         );
     }
 
+    #[test]
+    fn rank_donors_prioritizes_queried_alias() {
+        let candidates: Vec<String> = [
+            "W25Q32(OTP)@MLP8",
+            "W25Q32(OTP)@SOIC16",
+            "W25Q32@MLP8",
+            "W25Q32@SOIC16",
+            "W25Q32V",
+            "W25Q32BV",
+            "W25Q32BW",
+            "W25Q32DW",
+            "W25Q32FV",
+            "W25Q32FW",
+            "W25Q32JV",
+            "W25Q32JW",
+            "W25Q32FV@SOIC8",
+            "W25Q32FV(OTP)",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+
+        let ranked = rank_donors("W25Q32FV", &candidates);
+        assert_eq!(ranked[0].0, "W25Q32FV", "{ranked:?}");
+        assert_eq!(ranked[0].1, 100);
+        let fv = ranked.iter().position(|(n, _)| n == "W25Q32FV").unwrap();
+        let otp = ranked
+            .iter()
+            .position(|(n, _)| n == "W25Q32(OTP)@MLP8")
+            .unwrap();
+        assert!(fv < otp, "{ranked:?}");
+
+        let broad = rank_donors("W25Q32", &candidates);
+        let fv = broad.iter().position(|(n, _)| n == "W25Q32FV").unwrap();
+        let otp = broad
+            .iter()
+            .position(|(n, _)| n == "W25Q32(OTP)@MLP8")
+            .unwrap();
+        assert!(fv < otp, "{broad:?}");
+        assert!(fv < 10, "{broad:?}");
+    }
+
     const MANAGE_BASE: &str = r#"<?xml version="1.0"?>
 <infoic>
   <database type="INFOIC2PLUS">
@@ -2478,6 +2541,20 @@ mod write_path_tests {
 
         // Aliases rank independently but point at the same section entry.
         assert!(ranked.iter().any(|d| d.name == "W25Q32FV"));
+    }
+
+    #[test]
+    fn rank_base_donors_real_database_surfaces_w25q32fv() {
+        let path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/infoic.xml");
+        let Ok(base) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let ranked = rank_base_donors(&base, "W25Q32FV", 10);
+        assert_eq!(ranked[0].name, "W25Q32FV", "{ranked:?}");
+
+        let broad = rank_base_donors(&base, "W25Q32", 10);
+        assert!(broad.iter().any(|d| d.name == "W25Q32FV"), "{broad:?}");
     }
 
     #[test]

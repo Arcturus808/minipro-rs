@@ -82,6 +82,7 @@
   let showHelp = $state(false);
   let deleteArmed = $state(false);
   let readingChipId = $state(false);
+  let donorRequestSeq = 0;
 
   let logicalEntries = $derived.by(() => {
     const map = new Map<string, LogicalEntry>();
@@ -160,18 +161,22 @@
   }
 
   async function rankDonors() {
+    const seq = ++donorRequestSeq;
     const q = donorQuery.trim();
     if (!q) {
       donors = [];
+      donorLoading = false;
       return;
     }
     donorLoading = true;
     try {
-      donors = await rankCustomDonors(q, 10);
+      const ranked = await rankCustomDonors(q, 10);
+      if (seq !== donorRequestSeq || q !== donorQuery.trim()) return;
+      donors = ranked;
     } catch (e) {
-      errors = [String(e)];
+      if (seq === donorRequestSeq) errors = [String(e)];
     } finally {
-      donorLoading = false;
+      if (seq === donorRequestSeq) donorLoading = false;
     }
   }
 
@@ -255,7 +260,7 @@
     try {
       const target = mode === "clone" ? donor?.name : originalName;
       if (!target) {
-        errors = ["Choose a donor before reading the inserted chip ID."];
+        errors = ["Choose an existing device before reading the inserted chip ID."];
         return;
       }
       // The ID command needs a transaction template. Use the donor for a new
@@ -378,7 +383,7 @@
     <div class="flex items-center justify-between px-4 py-3 border-b border-surface-200-800">
       <div>
         <h2 class="text-base font-semibold">Custom Chip Entries</h2>
-        <p class="text-xs opacity-60">Clone a compatible donor without replacing the vendor database</p>
+        <p class="text-xs opacity-60">Add a chip variant that uses the same programming and pinout as a supported device</p>
       </div>
       <div class="flex items-center gap-2">
         <button class="btn preset-tonal text-xs px-2 py-1" onclick={() => showHelp = true} title="Custom chip help">?</button>
@@ -420,25 +425,44 @@
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <label class="field md:col-span-2">
-              <span>Donor device</span>
-              <input bind:value={donorQuery} disabled={mode === 'update'} placeholder="Start typing a similar built-in device…" />
-              {#if mode === 'update'}<small>The donor is fixed after cloning.</small>{/if}
+              <span>Existing device to copy</span>
+              <input
+                value={donorQuery}
+                disabled={mode === 'update'}
+                placeholder="Start typing a similar supported device…"
+                oninput={(e) => {
+                  donorQuery = e.currentTarget.value;
+                  if (donor && donor.name !== donorQuery.trim()) donor = null;
+                }}
+              />
+              {#if mode === 'update'}<small>The source device is fixed after creation.</small>{/if}
             </label>
 
             {#if mode === 'clone'}
-              <div class="md:col-span-2 donor-box">
-                {#if donorLoading}
-                  <div class="text-xs opacity-50 p-2">Ranking donors…</div>
-                {:else if donors.length === 0}
-                  <div class="text-xs opacity-50 p-2">No structurally similar donor found. The firmware may not support this chip class.</div>
-                {:else}
+              <div class="md:col-span-2 donor-box" aria-busy={donorLoading}>
+                {#if donors.length > 0}
                   {#each donors as d (d.name)}
+                    {@const query = donorQuery.trim().toUpperCase()}
+                    {@const queryBase = query.split('@')[0]}
+                    {@const donorName = d.name.toUpperCase()}
+                    {@const donorBase = donorName.split('@')[0]}
                     <button class="donor-row {donor?.name === d.name ? 'donor-active' : ''}" onclick={() => chooseDonor(d)}>
                       <span class="font-mono text-xs font-semibold">{d.name}</span>
-                      <span class="text-xs opacity-60">{d.manufacturer}</span>
-                      <span class="ml-auto text-[10px] opacity-50">score {d.score}</span>
+                      {#if donorName === query}
+                        <span class="donor-badge">exact name</span>
+                      {:else if donorBase === queryBase}
+                        <span class="donor-badge">package variant</span>
+                      {/if}
+                      <span class="ml-auto text-xs opacity-60">{d.manufacturer}</span>
                     </button>
                   {/each}
+                  {#if donorLoading}
+                    <div class="donor-status">Updating…</div>
+                  {/if}
+                {:else if donorLoading}
+                  <div class="donor-empty">Finding similar devices…</div>
+                {:else}
+                  <div class="donor-empty">No similar supported device found. The firmware may not support this chip class.</div>
                 {/if}
               </div>
             {/if}
@@ -457,7 +481,7 @@
               <input bind:value={chipId} placeholder="0x00000000 until measured" />
               <small>
                 Blank saves zero. <button type="button" class="text-primary-500 hover:underline disabled:opacity-40" disabled={readingChipId || (mode === "clone" && !donor)} onclick={readInsertedChipId}>Read ID from inserted chip</button>
-                {#if mode === "clone" && !donor}<span class="opacity-50"> (choose a donor first)</span>{/if}
+                {#if mode === "clone" && !donor}<span class="opacity-50"> (choose an existing device first)</span>{/if}
               </small>
             </label>
             <label class="field">
@@ -481,7 +505,7 @@
 
           {#if donor}
             <div class="notice info">
-              Donor summary: {capacityText}, {primarySection?.pin_count ?? "?"} pins, {voltageText},
+              Selected device summary: {capacityText}, {primarySection?.pin_count ?? "?"} pins, {voltageText},
               protocol 0x{(primarySection?.protocol_id ?? 0).toString(16)},
               {summarySections.length} selected section{summarySections.length === 1 ? "" : "s"}.
               Protocol, pin routing, package, flags, and unknown attributes are copied unchanged.
@@ -490,7 +514,7 @@
 
           <div class="mt-3 border border-surface-200-800 rounded">
             <button class="w-full text-left px-3 py-2 text-xs font-semibold" onclick={() => showAdvanced = !showAdvanced}>
-              {showAdvanced ? "▾" : "▸"} Parameter overrides <span class="font-normal opacity-60">(empty fields {mode === "update" ? "keep their current values" : "inherit the donor"})</span>
+              {showAdvanced ? "▾" : "▸"} Parameter overrides <span class="font-normal opacity-60">(empty fields {mode === "update" ? "keep their current values" : "copy from the selected device"})</span>
             </button>
             {#if showAdvanced}
               <div class="grid grid-cols-1 md:grid-cols-2 gap-2 p-3 border-t border-surface-200-800">
@@ -545,10 +569,10 @@
             <button onclick={() => showHelp = false} class="opacity-60 hover:opacity-100">✕</button>
           </div>
           <div class="space-y-3 text-xs leading-relaxed opacity-85">
-            <p>Custom entries describe variants of chips the programmer already knows how to talk to. They cannot add support for an arbitrary chip family: algorithms and pin routing live in the programmer firmware or FPGA bitstream.</p>
-            <p><strong>Choose the donor carefully.</strong> Package, pin count, memory class, and capacity should match. The editor copies protocol, pin routing, package flags, and unknown donor attributes unchanged.</p>
-            <p><strong>Test before relying on an entry.</strong> XGPro's documented workflow is donor selection, ID check disabled or zeroed, a careful program/read test, then record the real chip ID. A zero chip ID prevents an unedited clone from passing an ID check against the wrong silicon.</p>
-            <p><strong>Name collisions are intentional overrides.</strong> A custom entry shadows a built-in device with the same alias because first match wins.</p>
+            <p>Custom chip entries are records in the device database for chip variants that use the same programming method and pinout as an existing supported device. They cannot make the programmer support a different chip family; the required programming method and pin routing must already exist in its firmware or FPGA bitstream.</p>
+            <p><strong>Choose the closest supported device.</strong> Suggestions are ordered by name, memory family, capacity, and package similarity — not by compatibility confidence. “Exact name” only means the built-in database alias matches your text. Package, pin count, memory class, and capacity should match. The editor copies programming settings, pin routing, package flags, and other device attributes unchanged.</p>
+            <p><strong>Test before relying on an entry.</strong> Start with the expected chip ID set to zero, perform a careful program/read test, then record the real chip ID. A zero chip ID prevents an unedited copy from passing an ID check against the wrong silicon.</p>
+            <p><strong>Using an existing name creates an override.</strong> If a custom entry uses the same name or alias as a built-in device, the custom version takes precedence; the built-in device remains unchanged underneath. This is useful for correcting a built-in entry that has wrong parameters, such as a bad capacity or chip ID.</p>
             <p>Overlay files live in the per-user data directory and are merged over whichever base database is active. Writes are atomic; malformed hand-edits are backed up before modification.</p>
           </div>
         </div>
@@ -627,10 +651,38 @@
   .field input:disabled { opacity: 0.55; }
   .field.compact input { padding: 4px 7px; font-size: 11px; }
   .donor-box {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-height: 145px;
     max-height: 145px;
     overflow-y: auto;
     border: 1px solid var(--modal-border-color);
     border-radius: 5px;
+  }
+  .donor-box[aria-busy="true"] .donor-row { opacity: 0.65; }
+  .donor-badge {
+    padding: 1px 5px;
+    border: 1px solid var(--modal-border-color);
+    border-radius: 999px;
+    font-size: 9px;
+    opacity: 0.65;
+    white-space: nowrap;
+  }
+  .donor-empty {
+    margin: auto;
+    padding: 8px;
+    font-size: 12px;
+    opacity: 0.5;
+  }
+  .donor-status {
+    position: sticky;
+    bottom: 0;
+    padding: 3px 8px;
+    background: var(--bg-color);
+    font-size: 10px;
+    opacity: 0.6;
+    text-align: right;
   }
   .donor-row {
     width: 100%;

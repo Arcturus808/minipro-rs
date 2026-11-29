@@ -518,11 +518,11 @@ The GUI editor is the recommended path. Open it from any of these places:
 - the chip-ID mismatch prompt when the inserted device has no database match;
 - the **Edit** link on a selected user-defined entry.
 
-The editor is clone-centric. Choose the closest built-in donor — package, pin count, memory type, and capacity should match — then edit only identity fields and documented deviations. Protocol, pin routing, package flags, and unknown donor attributes are copied unchanged. The donor picker ranks structurally similar candidates; if no plausible donor exists, that usually means the programmer firmware does not support that chip class.
+The editor copies settings from an existing supported device. Choose the closest device — package, pin count, memory type, and capacity should match — then edit only identity fields and documented deviations. Programming settings, pin routing, package flags, and unknown attributes are copied unchanged. The suggestion list ranks devices by name and structural similarity; if no plausible device exists, that usually means the programmer firmware does not support that chip class.
 
 A careful test-first workflow is essential:
 
-1. Select the closest donor.
+1. Select the closest supported device.
 2. Leave the expected chip ID blank/zero until the real silicon has been read.
 3. Create the entry, select it, and test read/blank/erase/write behavior carefully on a non-critical chip.
 4. Use **Read ID from inserted chip** or the normal Chip ID operation to record the real ID, then edit the entry.
@@ -537,7 +537,7 @@ Custom entries live in small overlay files rather than replacing the multi-megab
 
 The files are stored in the per-user data directory (`%LOCALAPPDATA%\minipro-rs\` on Windows, `~/.local/share/minipro-rs/` on Linux, `~/Library/Application Support/minipro-rs/` on macOS). They merge over whichever base database is active, including the bundled database or a directory selected in Settings. If a custom entry uses the same alias as a built-in entry, the custom entry intentionally shadows the built-in one. Writes are atomic; a malformed hand-edited overlay is backed up before the editor rewrites it.
 
-Advanced users can still hand-edit the overlay XML. Copy a complete donor `<ic>` element into the appropriate `<database type="...">` section inside a `<custom name="Manufacturer">` group, rename it, and add `x-donor="DonorName"` so the editor can reason about it later. The section mapping is:
+Advanced users can still hand-edit the overlay XML. Copy a complete existing-device `<ic>` element into the appropriate `<database type="...">` section inside a `<custom name="Manufacturer">` group, rename it, and add `x-donor="SourceDeviceName"` so the editor can track where its settings came from. The section mapping is:
 
 | `type` | Serves |
 |---|---|
