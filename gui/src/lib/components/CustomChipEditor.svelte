@@ -409,12 +409,12 @@
                 title={entry.database !== 'infoic' ? 'Logic vector entries are read-only in this editor' : 'Edit entry'}
               >
                 <span class="font-mono text-xs font-semibold truncate">{entry.name}</span>
-                <span class="text-[10px] opacity-60 truncate">{entry.group} · {entry.sections.length} section{entry.sections.length === 1 ? '' : 's'}{entry.database !== 'infoic' ? ' · logic' : ''}</span>
+                <span class="text-[11px] opacity-70 truncate">{entry.group} · {entry.sections.length} section{entry.sections.length === 1 ? '' : 's'}{entry.database !== 'infoic' ? ' · logic' : ''}</span>
               </button>
             {/each}
           {/if}
           {#if overlayPath}
-            <div class="mt-auto pt-3 text-[10px] opacity-45 break-all">{overlayPath}</div>
+            <div class="mt-auto pt-3 text-[11px] opacity-60 break-all">{overlayPath}</div>
           {/if}
         </aside>
 
@@ -469,8 +469,8 @@
 
             <label class="field">
               <span>Device name / aliases</span>
-              <input bind:value={name} placeholder="XM25QH32B, XM25QH32B-ALT" />
-              <small>Comma-separated aliases; first is primary.</small>
+              <input bind:value={name} placeholder="e.g. XM25QH32B, XM25QH32B-ALT" title="Enter your device's part number as it should appear in search. Comma-separate alternates." />
+              <small>Comma-separated; the first name is the primary part number.</small>
             </label>
             <label class="field">
               <span>Manufacturer / group</span>
@@ -481,7 +481,7 @@
               <input bind:value={chipId} placeholder="0x00000000 until measured" />
               <small>
                 Blank saves zero. <button type="button" class="text-primary-500 hover:underline disabled:opacity-40" disabled={readingChipId || (mode === "clone" && !donor)} onclick={readInsertedChipId}>Read ID from inserted chip</button>
-                {#if mode === "clone" && !donor}<span class="opacity-50"> (choose an existing device first)</span>{/if}
+                {#if mode === "clone" && !donor}<span class="opacity-75"> (choose an existing device first)</span>{/if}
               </small>
             </label>
             <label class="field">
@@ -495,7 +495,7 @@
             <div class="flex flex-wrap gap-3">
               {#each CUSTOM_SECTIONS as section}
                 {@const available = mode === 'update' || donorSectionNames.size === 0 || donorSectionNames.has(section)}
-                <label class="flex items-center gap-2 text-xs {available ? '' : 'opacity-40'}">
+                <label class="flex items-center gap-2 text-xs {available ? '' : 'opacity-40'}" title={available ? '' : 'The selected device is not supported on this programmer family'}>
                   <input type="checkbox" checked={sections.includes(section)} disabled={!available} onchange={() => toggleSection(section)} />
                   {SECTION_LABELS[section]} <span class="opacity-50">({section})</span>
                 </label>
@@ -639,7 +639,7 @@
   }
   .field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
   .field span { font-weight: 600; opacity: 0.75; }
-  .field small { font-size: 10px; opacity: 0.5; }
+  .field small { font-size: 11px; opacity: 0.65; }
   .field input {
     width: 100%;
     border: 1px solid var(--modal-border-color);
