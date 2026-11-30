@@ -193,11 +193,18 @@ show the SR bits, SR value field, and Read/Write buttons.
 
 GUI ZIF-placement panel crop (light) and TUI log+ZIF crop — these are
 deliberate FAILURE-state captures: bad contact on pins 2 and 8, read
-aborted. Reproduce by genuinely creating bad contact — seat the chip
-skewed/lifted so a couple of pins don't connect — then run the pin contact
-check. Exact failing pins don't need to match the original; the failure
-composition is what matters (highlighted bad pins, warning text, aborted
-operation in the TUI log).
+aborted. Reproduce by genuinely creating bad contact, then run the pin
+contact check. The controlled technique used for the originals: extend
+the DIP legs with loose single machine-pins (the round precision pins
+from machine-tooled sockets/strips, whose receptacle end accepts a DIP
+leg). The extenders elevate the whole chip, so any leg left WITHOUT one
+can't reach the socket contact at all — while every extended leg is
+guaranteed contact. This gives deterministic per-pin control (the
+originals omitted the extenders on pins 2 and 8) — far better than
+skewed/partial seating, which can't choose which pins fail and risks
+intermittent rather than clean failure. Exact failing pins don't need
+to match the original; the failure composition is what matters
+(highlighted bad pins, warning text, aborted operation in the TUI log).
 
 ### `icsp_diagram.png` (387×358)
 
