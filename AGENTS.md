@@ -123,6 +123,11 @@ pipelines. The release merge commit (or the marker-free release commit
 the tag lands on) is the only commit without it — the v0.13.0 tag was
 skipped this way once when its merge carried the marker.
 GitHub Actions runs on tags only. Branch pushes are free on both.
+**Push to `origin` (GitLab) only** — GitLab repository mirroring replicates
+to the `github` remote automatically within seconds. A direct
+`git push github` races the mirror and fails with an alarming-but-harmless
+"cannot lock ref … but expected" rejection because GitHub is already at
+the new tip.
 
 Local CI-equivalent checks (run from repo root):
 
