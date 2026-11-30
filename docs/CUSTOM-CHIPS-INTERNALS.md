@@ -107,7 +107,11 @@ Registered commands in `gui/src-tauri/src/lib.rs`:
   prefix bonus that scales with matched length — the scaling matters
   because letter-only MCU family names (ATTINY, ATMEGA) carry no digits
   and no family token, so a flat prefix bonus can never clear the 20-point
-  noise threshold for family-level queries.
+  noise threshold for family-level queries. A separate tiered bonus covers
+  long shared leading prefixes (8+ chars) that diverge mid-string:
+  capacity variants of long vendor part numbers (eMMC names like
+  MTFC8GACAAAM-4M vs -1M) neither prefix-match nor carry 2+-digit capacity
+  runs, so the 6-cap on the shared-prefix arm alone can never surface them.
 - `validate_custom_chip_entry(input)` — dry-run clone/update validation for
   reactive form state. Ordinary form errors come back in
   `CustomChipValidationDto.errors` with `valid=false`; they are not IPC errors.
