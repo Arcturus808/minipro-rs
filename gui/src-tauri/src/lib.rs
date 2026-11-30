@@ -185,6 +185,7 @@ pub fn run() {
             commands::check_database,
             commands::get_db_status,
             commands::set_custom_db_dir,
+            commands::list_manufacturer_suggestions,
             commands::list_custom_chip_entries,
             commands::rank_custom_chip_donors,
             commands::validate_custom_chip_entry,

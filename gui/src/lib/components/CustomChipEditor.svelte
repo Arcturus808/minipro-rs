@@ -9,6 +9,7 @@
     exportCustomEntries,
     importCustomEntries,
     listCustomEntries,
+    listManufacturerSuggestions,
     previewCustomImport,
     rankCustomDonors,
     updateCustomChip,
@@ -66,6 +67,7 @@
   let originalName = $state("");
   let entries = $state<CustomEntry[]>([]);
   let fileWarnings = $state<string[]>([]);
+  let groupSuggestions = $state<string[]>([]);
   let overlayPath = $state<string | null>(null);
   let donors = $state<CustomDonor[]>([]);
   let donorQuery = $state("");
@@ -163,10 +165,14 @@
   }
 
   async function loadEntries() {
-    const result = await listCustomEntries();
+    const [result, suggestions] = await Promise.all([
+      listCustomEntries(),
+      listManufacturerSuggestions().catch(() => [] as string[]),
+    ]);
     entries = result.entries;
     fileWarnings = result.warnings;
     overlayPath = result.infoic_path;
+    groupSuggestions = suggestions;
   }
 
   async function rankDonors() {
@@ -660,7 +666,12 @@
             </label>
             <label class="field">
               <span>Manufacturer / group</span>
-              <input bind:value={group} placeholder="XMC" />
+              <input bind:value={group} placeholder="XMC" list="manufacturer-group-suggestions" />
+              <datalist id="manufacturer-group-suggestions">
+                {#each groupSuggestions as suggestion}
+                  <option value={suggestion}></option>
+                {/each}
+              </datalist>
             </label>
             <label class="field">
               <span>Expected chip ID</span>

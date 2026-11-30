@@ -3638,6 +3638,46 @@ pub async fn set_custom_db_dir(
 
 // ── Custom chip overlay commands ────────────────────────────────────────────
 
+/// Group-name suggestions for the editor's manufacturer/group combobox: the
+/// union of database `<manufacturer>` group names and existing overlay
+/// `<custom>` groups, deduped case-insensitively and sorted. Advisory only —
+/// the field stays free-text; suggestions exist so groups don't fragment
+/// across spelling variants in what is literally the XML grouping key.
+#[tauri::command]
+pub async fn list_manufacturer_suggestions(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<String>, String> {
+    let db = get_db_paths(&state)?;
+    tokio::task::spawn_blocking(move || {
+        let base = load_infoic_base_text(&db)?;
+        let mut names = minipro_core::database::list_manufacturer_group_names(&base)
+            .map_err(|e| format!("failed to scan database manufacturer groups: {e}"))?;
+        let mut seen: std::collections::HashSet<String> =
+            names.iter().map(|n| n.to_ascii_lowercase()).collect();
+
+        for (filename, is_logic) in [
+            (minipro_core::overlay::CUSTOM_INFOIC_FILENAME, false),
+            (minipro_core::overlay::CUSTOM_LOGICIC_FILENAME, true),
+        ] {
+            let Some(path) = minipro_core::database::overlay_file_path(filename) else {
+                continue;
+            };
+            let text = minipro_core::overlay::read_overlay_or_skeleton(&path, is_logic)
+                .map_err(|e| format!("failed to read {}: {}", path.display(), e))?;
+            for entry in minipro_core::overlay::list_entries(&text) {
+                if seen.insert(entry.group.to_ascii_lowercase()) {
+                    names.push(entry.group);
+                }
+            }
+        }
+
+        names.sort_by_key(|n| n.to_ascii_lowercase());
+        Ok(names)
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))?
+}
+
 /// List every entry in both overlay files, together with integrity warnings.
 ///
 /// The list includes hand-authored entries as well as GUI-created clones — the

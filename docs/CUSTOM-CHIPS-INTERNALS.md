@@ -90,6 +90,10 @@ Registered commands in `gui/src-tauri/src/lib.rs`:
 - `list_custom_chip_entries` — entries from both overlay files, overlay paths,
   malformed-file warnings, and donor/pin-map validation warnings for memory
   entries (logic-vector entries do not use the memory `pin_map` donor guard).
+- `list_manufacturer_suggestions` — union of database `<manufacturer>` group
+  names and overlay `<custom>` groups for the group field's `<datalist>`.
+  Advisory only: the field stays free-text; suggestions exist so groups don't
+  fragment across spelling variants in what is literally the XML grouping key.
 - `rank_custom_chip_donors(query, limit)` — ranked base-database donors with
   per-section structural details. Donors are deliberately read through
   `DbSource::base_source()`, never the merged view, so custom entries cannot
