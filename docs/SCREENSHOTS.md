@@ -206,6 +206,14 @@ intermittent rather than clean failure. Exact failing pins don't need
 to match the original; the failure composition is what matters
 (highlighted bad pins, warning text, aborted operation in the TUI log).
 
+![DIP-8 with machined-pin extenders on most legs — legs left bare (no extender) can't reach the ZIF contacts](dip_8_pin_contact.jpg)
+
+(Photo assets are JPEG, not PNG — photographic content compresses
+badly as PNG. Scrub metadata before committing: image tools embed
+bulky non-image segments (EXIF, C2PA provenance chains) that don't
+belong in the repo. Strip non-structural JPEG segments byte-wise;
+never re-encode, JPEG re-encoding is lossy.)
+
 ### `icsp_diagram.png` (387×358)
 
 GUI ICSP connector wiring diagram crop, light theme, region capture. Pure
