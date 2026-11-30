@@ -102,7 +102,12 @@ Registered commands in `gui/src-tauri/src/lib.rs`:
 - `rank_custom_chip_donors(query, limit)` — ranked base-database donors with
   per-section structural details. Donors are deliberately read through
   `DbSource::base_source()`, never the merged view, so custom entries cannot
-  become their own donors.
+  become their own donors. Scoring (`donor_score` in `overlay.rs`) combines
+  memory-family tokens, capacity digit-runs, package suffixes, and a
+  prefix bonus that scales with matched length — the scaling matters
+  because letter-only MCU family names (ATTINY, ATMEGA) carry no digits
+  and no family token, so a flat prefix bonus can never clear the 20-point
+  noise threshold for family-level queries.
 - `validate_custom_chip_entry(input)` — dry-run clone/update validation for
   reactive form state. Ordinary form errors come back in
   `CustomChipValidationDto.errors` with `valid=false`; they are not IPC errors.
