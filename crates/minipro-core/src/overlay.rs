@@ -1256,12 +1256,19 @@ pub fn donor_score(query: &str, candidate: &str) -> u32 {
     let c_base = c.split('@').next().unwrap_or("");
     if c == q {
         score += 30;
-    } else if !q_base.is_empty() && c_base == q_base {
-        score += 18;
-    } else if !q_base.is_empty() && c_base.starts_with(q_base) {
-        score += 10;
-    } else if !c_base.is_empty() && q_base.starts_with(c_base) {
-        score += 6;
+    } else if !q_base.is_empty()
+        && !c_base.is_empty()
+        && (c_base.starts_with(q_base) || q_base.starts_with(c_base))
+    {
+        // One base is a prefix of the other: in part numbering the shared
+        // prefix IS the family (ATTINY within ATTINY85V), so the bonus
+        // scales with matched length rather than a flat value. Family-level
+        // queries for letter-only MCU families — no capacity digits, no
+        // hardcoded family token — otherwise cap out at 16 and can never
+        // clear the ranker's noise threshold of 20. Exact base equality is
+        // the longest possible prefix match and scores accordingly.
+        let matched = q_base.len().min(c_base.len()) as u32;
+        score += (4 * matched).min(28);
     }
 
     // Shared prefix length (vendor family naming) — capped contribution.
@@ -2693,6 +2700,22 @@ mod write_path_tests {
         assert!(!dir.join("custom-infoic.xml.tmp").exists());
         std::fs::remove_file(&file).ok();
         std::fs::remove_dir(&dir).ok();
+    }
+
+    #[test]
+    fn donor_score_mcu_family_queries_clear_threshold() {
+        // Letter-only MCU family names carry no capacity digits and no
+        // hardcoded family token — length-scaled prefix scoring is the
+        // only arm that can surface them, and it must clear the ranker's
+        // noise threshold of 20.
+        assert!(donor_score("attiny", "ATTINY85V@DIP8") >= 20);
+        assert!(donor_score("atmega", "ATMEGA328P@DIP28") >= 20);
+        // Query longer than the candidate base scores on the candidate
+        // length, symmetrically.
+        assert!(donor_score("attiny85v", "ATTINY85@DIP8") >= 20);
+        // Very short prefixes stay below the noise floor.
+        assert!(donor_score("at", "ATTINY85V@DIP8") < 20);
+        assert!(donor_score("a", "ATTINY85V@DIP8") < 20);
     }
 
     #[test]
