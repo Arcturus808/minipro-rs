@@ -666,7 +666,7 @@
               <span>Expected chip ID</span>
               <input bind:value={chipId} placeholder="0x00000000 until measured" />
               <small>
-                Blank saves zero. <button type="button" class="text-primary-500 hover:underline disabled:opacity-40" disabled={readingChipId || (mode === "clone" && !donor)} onclick={readInsertedChipId}>Read ID from inserted chip</button>
+                Hex, 0x prefix optional. Blank saves zero. <button type="button" class="text-primary-500 hover:underline disabled:opacity-40" disabled={readingChipId || (mode === "clone" && !donor)} onclick={readInsertedChipId}>Read ID from inserted chip</button>
                 {#if mode === "clone" && !donor}<span class="opacity-75"> (choose an existing device first)</span>{/if}
               </small>
             </label>
