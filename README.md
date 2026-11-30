@@ -32,6 +32,8 @@ A terminal UI (`minipro-tui`) is included — a ratatui-based three-pane interfa
 
 ![MINIPRO-RS TUI — full-screen hex buffer editor](docs/screenshots/hex_editor_tui.png)
 
+![MINIPRO-RS TUI — config editor with MCU fuse/lock rows](docs/screenshots/config_view_tui.png)
+
 ### Screenshots
 
 **Light theme:**
