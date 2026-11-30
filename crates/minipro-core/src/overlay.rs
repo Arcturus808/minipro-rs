@@ -1765,13 +1765,26 @@ fn base_alias_warnings(base: &str, section: &str, aliases: &[String]) -> Vec<Str
     warnings
 }
 
+/// Chip IDs are an inherently hex semantic — datasheets never express them
+/// in decimal — so editor input parses as hex always, `0x` prefix optional.
+/// (Contrast generic XML attribute values, which keep the decimal-or-0x
+/// convention of `parse_xml_u32`.) Accepting bare digits as hex also removes
+/// the silent-corruption trap of `"2000"` parsing as decimal two thousand.
 fn normalize_chip_id_value(value: Option<&str>) -> Result<Option<String>, String> {
     match value {
         None => Ok(None),
         Some(v) if v.trim().is_empty() => Ok(Some("0x00000000".to_string())),
-        Some(v) => normalized_xml_u32(v)
-            .map(Some)
-            .ok_or_else(|| format!("chip ID '{v}' is not a decimal or 0x-prefixed integer")),
+        Some(v) => {
+            let trimmed = v.trim();
+            let digits = trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+                .unwrap_or(trimmed);
+            u32::from_str_radix(digits, 16)
+                .ok()
+                .map(|parsed| Some(format!("0x{parsed:08x}")))
+                .ok_or_else(|| format!("chip ID '{v}' is not valid hex (0x prefix optional)"))
+        }
     }
 }
 
@@ -2950,6 +2963,32 @@ mod write_path_tests {
         assert_eq!(entry.chip_id.as_deref(), Some("0x00000000"));
         assert_eq!(entry.note, None);
         assert!(!entry.span.contains("note="), "{}", entry.span);
+    }
+
+    #[test]
+    fn chip_id_input_parses_as_hex_with_optional_0x_prefix() {
+        for input in ["200A", "0x200A", "0X200a"] {
+            let mut spec = clone_spec(&["INFOIC2PLUS"]);
+            spec.chip_id = Some(input.into());
+            let plan = prepare_clone(MANAGE_BASE, skeleton(false), &spec).unwrap();
+            assert_eq!(
+                plan.entries[0].chip_id.as_deref(),
+                Some("0x0000200a"),
+                "input {input}"
+            );
+        }
+
+        // Bare digits that look decimal are still hex: "2000" means 0x2000,
+        // never decimal two thousand.
+        let mut spec = clone_spec(&["INFOIC2PLUS"]);
+        spec.chip_id = Some("2000".into());
+        let plan = prepare_clone(MANAGE_BASE, skeleton(false), &spec).unwrap();
+        assert_eq!(plan.entries[0].chip_id.as_deref(), Some("0x00002000"));
+
+        let mut spec = clone_spec(&["INFOIC2PLUS"]);
+        spec.chip_id = Some("not-hex".into());
+        let err = prepare_clone(MANAGE_BASE, skeleton(false), &spec).unwrap_err();
+        assert!(err.contains("not valid hex"), "{err}");
     }
 
     #[test]

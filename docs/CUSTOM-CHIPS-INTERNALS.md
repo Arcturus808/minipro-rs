@@ -106,7 +106,11 @@ Registered commands in `gui/src-tauri/src/lib.rs`:
 Command inputs use camelCase inside the nested input objects. `chip_id` and
 `note` tri-state semantics are: omitted/null = preserve on update, empty
 string = clear (zero ID / remove note). Clone defaults a missing ID to zero.
-`attrs` is a list of `{key,value}` numeric overrides restricted by core.
+`chip_id` editor input parses as hex always, `0x` prefix optional — chip IDs
+are an inherently hex semantic, and hex-always removes the silent trap of
+bare digits like `2000` parsing as decimal. (Generic `attrs` numeric
+overrides keep the decimal-or-0x XML convention instead.) `attrs` is a list
+of `{key,value}` numeric overrides restricted by core.
 
 `DeviceInfoDto`, `DeviceSearchResultDto`, and `SpiAutodetectMatchDto` carry
 `custom` provenance. Search/autodetect DTOs also carry `custom_override`.
