@@ -194,6 +194,10 @@ release pipeline remains the authority on packaging.
    - *Appearance drift* — any other PNG showing a UI surface that
      visibly changed since it was captured (the per-change rule in
      AGENTS.md keeps this rare).
+   - *Missing coverage* — major UI screens that shipped with no
+     screenshot at all (the TUI config editor went seven releases
+     uncaptured). Refreshing existing shots does nothing for these;
+     check the changelog for new screens and capture them.
    Conventions: same framing as the originals (GUI window 1602×950, TUI
    terminal ~1064×576); **mask the serial in every shot** — GUI:
    Settings → Privacy → Mask serial number + a fake value; TUI:
