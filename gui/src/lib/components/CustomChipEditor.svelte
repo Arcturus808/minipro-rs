@@ -687,11 +687,13 @@
             </label>
             <label class="field">
               <span>Expected chip ID</span>
-              <input bind:value={chipId} placeholder="0x00000000 until measured" />
-              <small>
-                Hex, 0x prefix optional. Blank saves zero. <button type="button" class="text-primary-500 hover:underline disabled:opacity-40" disabled={readingChipId || (mode === "clone" && !donor)} onclick={readInsertedChipId}>Read ID from inserted chip</button>
-                {#if mode === "clone" && !donor}<span class="opacity-75"> (choose an existing device first)</span>{/if}
-              </small>
+              <div class="flex items-center gap-2">
+                <input class="flex-1 min-w-0" bind:value={chipId} placeholder="0x00000000 until measured" />
+                <span title={mode === "clone" && !donor ? "Choose an existing device first" : "Measure the chip ID of the inserted device and fill this field"}>
+                  <button type="button" class="btn preset-tonal text-xs px-2 py-1 whitespace-nowrap hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" disabled={readingChipId || (mode === "clone" && !donor)} onclick={readInsertedChipId}>{readingChipId ? "Reading…" : "Read ID"}</button>
+                </span>
+              </div>
+              <small>Hex, 0x prefix optional. Blank saves zero.</small>
             </label>
             <label class="field">
               <span>Note</span>
