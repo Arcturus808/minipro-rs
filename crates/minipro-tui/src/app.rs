@@ -2385,6 +2385,7 @@ mod tests {
         DeviceListItem {
             name: name.to_string(),
             manufacturer: "X".to_string(),
+            custom: false,
         }
     }
 

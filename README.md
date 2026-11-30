@@ -509,9 +509,35 @@ The selected directory persists across restarts. If the directory is later moved
 
 ### Adding a custom device
 
-The override is a whole-file replacement, not a merge — a minimal file containing only your entry drops the other 30,000 devices. Start from a copy of the stock `infoic.xml` (in the repo's `data/` directory, or beside your GUI install) and add your entry inside it.
+Custom chip entries are for **variants of chips the programmer already knows how to talk to** — second-source parts, new markings, or small geometry deviations. They cannot add support for an arbitrary chip family: the programming algorithm and pin routing live in the programmer firmware or FPGA bitstream. The database entry only supplies parameters to an algorithm that must already exist.
 
-The file is divided into one `<database type="...">` section per programmer family; an entry must live in the section for the model it will be selected on:
+The GUI editor is the recommended path. Open it from any of these places:
+
+- the **+ Custom** button in the device panel;
+- the empty-search prompt — search for the unknown part, then choose **Try adding '<part>' as a custom entry**;
+- the chip-ID mismatch prompt when the inserted device has no database match;
+- the **Edit** link on a selected user-defined entry.
+
+The editor copies settings from an existing supported device. Choose the closest device — package, pin count, memory type, and capacity should match — then edit only identity fields and documented deviations. Programming settings, pin routing, package flags, and unknown attributes are copied unchanged. The suggestion list ranks devices by name and structural similarity; if no plausible device exists, that usually means the programmer firmware does not support that chip class.
+
+A careful test-first workflow is essential:
+
+1. Select the closest supported device.
+2. Leave the expected chip ID blank/zero until the real silicon has been read.
+3. Create the entry, select it, and test read/blank/erase/write behavior carefully on a non-critical chip.
+4. Use **Read ID from inserted chip** or the normal Chip ID operation to record the real ID, then edit the entry.
+5. Treat incorrect voltage or geometry overrides as hazardous: they can drive incorrect voltages or program incorrect addresses. Parameter overrides should come from the chip datasheet, not guesswork.
+
+Entries can be created for TL866A/CS, TL866II+/T48/T56, and T76 database sections independently. User-defined entries appear with a distinct color in GUI search results; overrides of built-in names use an amber variant. The TUI marks them with `*`.
+
+Custom entries live in small overlay files rather than replacing the multi-megabyte vendor database:
+
+- `custom-infoic.xml` — memory, MCU, PLD, NAND, and similar programmable devices;
+- `custom-logicic.xml` — logic IC entries (hand-authored only; there is no vector editor yet).
+
+The files are stored in the per-user data directory (`%LOCALAPPDATA%\minipro-rs\` on Windows, `~/.local/share/minipro-rs/` on Linux, `~/Library/Application Support/minipro-rs/` on macOS). They merge over whichever base database is active, including the bundled database or a directory selected in Settings. If a custom entry uses the same alias as a built-in entry, the custom entry intentionally shadows the built-in one. Writes are atomic; a malformed hand-edited overlay is backed up before the editor rewrites it.
+
+Advanced users can still hand-edit the overlay XML. Copy a complete existing-device `<ic>` element into the appropriate `<database type="...">` section inside a `<custom name="Manufacturer">` group, rename it, and add `x-donor="SourceDeviceName"` so the editor can track where its settings came from. The section mapping is:
 
 | `type` | Serves |
 |---|---|
@@ -519,11 +545,7 @@ The file is divided into one `<database type="...">` section per programmer fami
 | `INFOIC2PLUS` | TL866II+, T48, T56 |
 | `INFOICT76` | T76 |
 
-Within a section, entries are `<ic ... />` records grouped under `<manufacturer name="...">` elements (the manufacturer string is display-only — inventing one is fine). The `name` attribute is a comma-separated alias list, and every alias becomes a selectable device name; package variants are typically separate entries (`AT28C256` vs `AT28C256@PLCC32` differ in `pin_map`/`package_details`).
-
-A part that shares an existing chip's interface — same `protocol_id` + `pin_map` — can usually be added by copying that chip's `<ic>` entry, renaming it, and adjusting the geometry fields (`code_memory_size`, `read_buffer_size`, `write_buffer_size`, `page_size`, `voltages`) to the datasheet. For a worked example, copy `AT28C256`, rename `name` to your part, and adjust sizes; the new name appears in the device list as soon as the database reloads (GUI: Settings → Database → Browse; CLI: next invocation).
-
-What an entry cannot do is conjure new firmware support: `protocol_id` selects an algorithm and `pin_map` a routing table that must already exist in the programmer's firmware or FPGA bitstream. A part that needs a protocol or pinout no existing entry provides cannot be added this way — at best it fails cleanly, at worst it drives the wrong voltages into the wrong pins.
+A whole-file custom database directory remains useful for community vector packs or wholesale database replacements, but it is no longer the recommended way to add one chip variant: a minimal replacement file drops every other built-in device, while the overlay preserves the base database and receives database updates normally.
 
 ---
 

@@ -99,8 +99,10 @@ pub fn run() {
                     ) {
                         if infoic_res.exists() && logicic_res.exists() {
                             db_paths = Some(minipro_core::database::DatabasePaths {
-                                infoic: minipro_core::database::DbSource::Path(infoic_res),
-                                logicic: minipro_core::database::DbSource::Path(logicic_res),
+                                infoic: minipro_core::database::DbSource::Path(infoic_res)
+                                    .with_overlay(minipro_core::overlay::CUSTOM_INFOIC_FILENAME),
+                                logicic: minipro_core::database::DbSource::Path(logicic_res)
+                                    .with_overlay(minipro_core::overlay::CUSTOM_LOGICIC_FILENAME),
                                 algorithms: None,
                             });
                         }
@@ -183,6 +185,15 @@ pub fn run() {
             commands::check_database,
             commands::get_db_status,
             commands::set_custom_db_dir,
+            commands::list_custom_chip_entries,
+            commands::rank_custom_chip_donors,
+            commands::validate_custom_chip_entry,
+            commands::clone_custom_chip_entry,
+            commands::update_custom_chip_entry,
+            commands::delete_custom_chip_entry,
+            commands::export_custom_entries,
+            commands::preview_custom_import,
+            commands::import_custom_entries,
             commands::get_voltage_options,
             commands::check_overcurrent,
             commands::read_calibration,

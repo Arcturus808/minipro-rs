@@ -293,6 +293,8 @@ export interface ChipIdResult {
   revision: number | null;
   is_variant: boolean;
   suggestion: string | null;
+  suggestion_has_matches: boolean;
+  suggestion_unresponsive: boolean;
 }
 
 export async function doChipId(icspMode: string = "zif", pinCheck: boolean = true): Promise<ChipIdResult | null> {
@@ -419,6 +421,8 @@ export interface IdentifyResult {
 export const identifyResults = writable<IdentifyResult[] | null>(null);
 /** True while an identify scan is executing. */
 export const identifyRunning = writable(false);
+/** Seed for the custom-chip editor after a chip-ID mismatch has no database match. */
+export const customChipIdPrompt = writable<string | null>(null);
 
 export function clearIdentifyResults(): void {
   identifyResults.set(null);

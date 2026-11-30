@@ -833,6 +833,9 @@ pub struct Device {
     pub ovc_level: u8,
     /// FPGA algorithm descriptor for T56/T76 devices, when required.
     pub algorithm: Option<Algorithm>,
+    /// True when the entry came from the user overlay database
+    /// (`custom-*.xml`) rather than the vendor/bundled database.
+    pub custom: bool,
 }
 
 /// `protocol_id`s of XGecu's volatile-SRAM "(TEST)" device class — see

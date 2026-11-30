@@ -250,7 +250,8 @@ gui/
       components/
         HexViewer.svelte         — hex dump with offset/hex/ascii, save/open/clear, in-place editing, smart diff (Compare button)
         TerminalLog.svelte       — scrollable log panel with copy/clear
-        DeviceSelector.svelte    — search + paginated IC list (syncs from external selection via $effect)
+        DeviceSelector.svelte    — search + paginated IC list, custom-entry badges/entry points (syncs from external selection via $effect)
+        CustomChipEditor.svelte  — modal custom-chip clone/update/delete editor; all XML mutation stays behind Tauri commands
         DiagnosticsPanel.svelte  — overcurrent, calibration, hardware check, firmware update, pin test, chip health check (collapsible; actions render as borderless menu rows via the shared `actionClass` string)
         ZifSocketDiagram.svelte  — ZIF socket placement diagram (right sidebar, below terminal log; shown when icspMode is "zif"); highlights bad pins in red with "PIN N" labels when pin test results are active, good occupied pins in green on pass
         IcspConnectorDiagram.svelte — ICSP connector diagram (right sidebar; shown when icspMode is "icsp" or "icsp_no_vcc"); renders pin numbering plus per-class signal wiring when a verified table exists
@@ -259,16 +260,46 @@ gui/
         IdentifyResults.svelte  — logic IC identify results table (passing matches only, Select/favorite/deselect buttons)
         SettingsPanel.svelte     — theme, defaults, layout reset, custom database directory picker
         ProgressPanel.svelte     — operation progress + cancel
+      customChips.ts             — typed custom-chip command invoke boundary (camelCase nested inputs)
       file-dialog.ts             — Tauri dialog wrappers (file open/save, directory picker)
   src-tauri/
     src/
       commands.rs                — all Rust command handlers (includes set_custom_db_dir, get_db_status, get_fuse_bit_defs)
       fuse_defs.rs               — AVR fuse bit definitions (static data keyed by infoic.xml config name, with chip-prefix overrides for mixed configs)
       lib.rs                     — Tauri app builder + plugin init (reads saved customDbDir on startup); registers tauri-plugin-single-instance first — a second launch focuses the existing "main" window (unminimize/show/set_focus) and exits, preventing shared-state races (favorites.txt, settings.json, algorithm cache) and dead USB-claim attempts. Dev/--no-bundle exes find the XMLs via the Tauri resource dir (gui/src-tauri/resources/) — NOT the shared resolver's exe_dir/../../data candidate, which only covers root-workspace binaries (target/release/minipro, minipro-tui)
-      state.rs                   — AppState (USB handle, selected device, db_paths cache, db_dir_invalid flag); `search_device_names` returns every substring match — no result cap, so broad queries can't silently drop late-file manufacturers
+      state.rs                   — AppState (USB handle, selected device, db_paths cache, db_dir_invalid flag); `search_device_names` returns every substring match — no result cap, so broad queries can't silently drop late-file manufacturers; `base_device_names` tracks unmerged base aliases for custom-override badges
     Cargo.toml
     tauri.conf.json
 ```
+
+
+## Custom chip editor
+
+`CustomChipEditor.svelte` is a modal owned by `DeviceSelector`, not a
+permanent tab. Entry points: the `+ Custom` button, the empty-search action,
+SPI-autodetect no-match state, the Edit link on a selected user-defined
+entry, and `customChipIdPrompt` after a chip-ID mismatch with no database
+match. The prompt store lives in `operations.ts` because the operation is
+orchestrated in `App.svelte` while the action is rendered by
+`DeviceSelector`.
+
+The Svelte component is only form state plus command invocation. Donor
+ranking, validation, clone/update/delete XML planning, malformed-overlay
+backup, and atomic writes all live behind the custom-chip Tauri commands;
+never reconstruct or edit overlay XML in TypeScript. `customChips.ts` is the
+single typed boundary — nested input objects must use camelCase keys.
+
+Update-mode tri-state semantics are easy to regress: null `chipId`/`note`
+means preserve, while an empty string means clear. The form prepopulates the
+existing values, so blank user input intentionally sends empty strings in
+update mode. Clone mode sends null for blank fields and core defaults the
+chip ID to zero.
+
+Custom provenance badges are zero-width in the results list: custom names
+use a theme-aware emerald accent, deliberate overrides use amber, and the
+tooltip explains which is which. Override detection is backend-computed
+against `AppState.base_device_names` (the same model scope as the cached
+visible list), not by string comparisons in Svelte.
 
 ## Hex Viewer Layout
 

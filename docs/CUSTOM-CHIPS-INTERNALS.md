@@ -1,0 +1,218 @@
+# Custom Chip Overlay Internals
+
+Implementation notes for user-defined chip entries (`custom-infoic.xml` /
+`custom-logicic.xml`). The product/design rationale and UI rollout live in
+`ROADMAP.md`; this file records the invariants the implementation depends on.
+
+## Load-time model
+
+- Both overlay files live in the per-user data dir (Windows:
+  `%LOCALAPPDATA%\minipro-rs\`, Linux: XDG data dir `minipro-rs/`, macOS:
+  `~/Library/Application Support/minipro-rs/`).
+- `DatabasePaths::resolve` wraps every resolved `infoic`/`logicic` source in
+  `DbSource::WithOverlay`, even when the overlay file does not exist yet. The
+  overlay is re-read on every database load, so an editor write is visible to
+  the next lookup without rebuilding `DatabasePaths`.
+- The Settings custom-database directory still selects the **base** database.
+  The per-user overlay is intentionally independent of that choice and merges
+  over whichever base is active.
+- `overlay::merge_overlay` inserts each overlay `<ic>` immediately after the
+  matching base `<database type>` open tag, wrapped in `<custom name="...">`.
+  First match wins in the existing scanners, so overlay entries shadow base
+  entries with the same alias. Merged entries receive `x-user="1"`; parsers
+  translate that into `Device.custom` / `DeviceListItem.custom` provenance.
+- A missing/unreadable/empty overlay is just the base database. A malformed
+  overlay contributes only what the tolerant extractor can parse before the
+  corruption; never fail the whole database load because of a hand-edit.
+- The overlay file itself remains schema-compatible XML and hand-editable.
+  Unknown `<ic>` attributes and vector children must survive round trips.
+
+## Write-plan layer (`minipro_core::overlay`)
+
+The editor never performs string surgery itself. `prepare_clone`,
+`prepare_update`, and `prepare_delete` produce an `OverlayWritePlan` entirely
+in memory; the caller then writes `plan.text` with `write_overlay_atomic`.
+
+- Clone copies the donor `<ic>` span verbatim for each requested memory
+  section (`INFOIC`, `INFOIC2PLUS`, `INFOICT76`), then edits only identity and
+  whitelisted numeric parameter/geometry attributes. Protocol, pin routing,
+  package, flags, and unknown donor attributes are not editable.
+- Clone chip IDs default to `0x00000000`. Inheriting the donor ID would let an
+  unedited clone pass an ID check against the wrong silicon.
+- `x-donor` records the donor alias. Donor validation compares the entry's
+  `pin_map` numerically against the donor in the **same section**; formatting
+  differences such as `0x09` vs `0x00000009` are not drift. Missing donors and
+  real pin-map drift are warnings, not merge blockers.
+- `name` may contain comma-separated aliases. Overlay-internal alias
+  collisions are errors; base-name collisions are warnings because deliberate
+  overrides are supported. Updates ignore the spans belonging to the logical
+  entry being renamed.
+- A logical multi-section entry is keyed by primary alias. Update removes and
+  reinserts all section entries so group moves cannot strand XML in an old
+  `<custom>` block. Unknown sections are an edit error rather than silently
+  dropped. Adding a section requires consistent `x-donor` metadata across the
+  existing sections — never guess electrical parameters.
+- Write deletes/updates use exact captured spans. If a span cannot be found,
+  the plan fails rather than partially applying.
+- Overlay writes are tmp-file + rename in the target directory. Before writing
+  to a malformed existing file, copy it aside as
+  `custom-infoic.xml.malformed-<timestamp>-<pid>`.
+
+## XML pitfalls already accounted for
+
+- quick-xml's `Attribute::value` is the **raw encoded** representation. Any
+  attribute decoded for rebuilding must go through XML attribute
+  normalization/unescaping first, then be escaped exactly once on output;
+  otherwise `&amp;` round-trips as `&amp;amp;` and escaped manufacturer group
+  names stop matching.
+- Do not inject a second `x-user` if a hand-authored/pasted overlay span
+  already has one.
+- Byte spans captured from quick-xml can include leading whitespace because
+  whitespace-only text events are trimmed; trim only the leading whitespace,
+  never the element body.
+- Do not test insertion success by string replacement side effects alone —
+  use the checked write-plan path so malformed XML cannot silently produce an
+  unchanged file reported as success.
+- Removal may swallow indentation/newline only when the victim element owns
+  the whole line. Hand-authored XML can pack several entries or groups onto
+  one line; deleting the whole line in that case silently destroys unrelated
+  entries.
+- Inserting into a hand-authored empty `<database .../>` or `<custom .../>`
+  container must expand it into open/close form. Inserting after the
+  self-closing tag leaves the entry outside the schema hierarchy.
+- Never locate an opening tag's end with `str::find('>')`: `>` is legal
+  inside a quoted attribute value. Use the parser-reported event position.
+
+## Tauri command surface (M2)
+
+Registered commands in `gui/src-tauri/src/lib.rs`:
+
+- `list_custom_chip_entries` — entries from both overlay files, overlay paths,
+  malformed-file warnings, and donor/pin-map validation warnings for memory
+  entries (logic-vector entries do not use the memory `pin_map` donor guard).
+- `rank_custom_chip_donors(query, limit)` — ranked base-database donors with
+  per-section structural details. Donors are deliberately read through
+  `DbSource::base_source()`, never the merged view, so custom entries cannot
+  become their own donors.
+- `validate_custom_chip_entry(input)` — dry-run clone/update validation for
+  reactive form state. Ordinary form errors come back in
+  `CustomChipValidationDto.errors` with `valid=false`; they are not IPC errors.
+- `clone_custom_chip_entry`, `update_custom_chip_entry`,
+  `delete_custom_chip_entry` — prepare + backup + atomic write under
+  `AppState.custom_overlay_lock` (so concurrent edits cannot lose each
+  other's entries), then reload the cached device list and clear the
+  selected device (the write may shadow or remove it).
+
+Command inputs use camelCase inside the nested input objects. `chip_id` and
+`note` tri-state semantics are: omitted/null = preserve on update, empty
+string = clear (zero ID / remove note). Clone defaults a missing ID to zero.
+`attrs` is a list of `{key,value}` numeric overrides restricted by core.
+
+`DeviceInfoDto`, `DeviceSearchResultDto`, and `SpiAutodetectMatchDto` carry
+`custom` provenance. Search/autodetect DTOs also carry `custom_override`.
+That flag is not stored in core: `AppState` maintains a lowercase alias set
+for the unmerged base database in the same model scope as the cached device
+list (`base_device_names`). A custom alias present in that set is an override
+(amber GUI treatment); otherwise it is an addition (green/emerald treatment).
+The base set is recomputed whenever the cached device list is loaded or
+re-filtered by model, including after overlay writes.
+
+## CLI/TUI verification surface
+
+CLI and TUI need no overlay-specific branching: both already resolve databases
+through `DatabasePaths` and scan `DbSource`. The regression test
+`overlay_source_lists_and_resolves_custom_entry_end_to_end` mirrors the exact
+public path — `list_devices_for_model` (the TUI/CLI list path) followed by
+`find_device` (selection). Manual CLI verification can isolate the per-user
+overlay by overriding the platform data-dir environment variable for the child
+process; do not edit the developer's real overlay for testing.
+
+## GUI editor and badge surface (M3/M4)
+
+`gui/src/lib/components/CustomChipEditor.svelte` is the only frontend editor.
+It deliberately performs no XML surgery; every mutation goes through the
+Tauri commands above. `gui/src/lib/customChips.ts` is the typed invoke
+boundary — keep nested input keys camelCase there (`donorName`, `chipId`,
+`originalName`) because serde uses `rename_all = "camelCase"`.
+
+Frontend behavior worth preserving:
+
+- The editor opens as a modal from `DeviceSelector` (`+ Custom`, empty-search
+  action, SPI-autodetect no-match action, selected custom entry Edit, and the
+  chip-ID-mismatch prompt). It is not a permanent tab.
+- Clone mode ranks donors reactively from the donor query; update mode keeps
+  the donor fixed because electrical parameters must not be silently swapped.
+- Update prepopulates numeric overrides by reading attributes out of the
+  returned raw spans. Empty override fields preserve existing values in an
+  update; the backend currently has no “reset this attribute to donor”
+  operation.
+- Update sends empty `chipId`/`note` strings when the fields are blank —
+  null would mean preserve. Clone sends null and core then defaults the ID
+  to zero.
+- NAND-only geometry inputs are hidden unless the donor section chip type is
+  NAND/eMMC or an existing hand-authored value is present.
+- Voltage display is decoded for the donor summary, but the editor exposes
+  packed `voltages` only as an expert raw override. Do not present that field
+  as a normal user control without implementing per-section, model-correct
+  voltage encoding.
+- The chip-ID button first selects the donor (clone mode) or existing entry
+  (update mode), then reuses the normal selected-device Chip ID operation.
+  The selection change is intentional: chip-ID reads require a real
+  transaction template, and there is no temporary unsaved-device transaction
+  path.
+- `customChipIdPrompt` in `stores/operations.ts` is the cross-component
+  reactive entry point: App sets it when a hard chip-ID mismatch has no
+  database match, and DeviceSelector renders the custom-entry action.
+
+GUI search rows use color plus tooltip rather than width-consuming badges.
+The TUI reserves one column for a single-width `*` suffix on custom entries
+and repeats “user-defined entry” in the selected panel.
+
+## Import/export sharing (M6)
+
+Export and import are overlay-fragment operations — the wire format *is* the
+overlay schema, so sharing, importing, and hand-editing round-trip through
+one parser with no second format.
+
+- `export_entries(overlay, names, is_logic)` rebuilds a standalone overlay
+  document from scratch: it starts from `skeleton()` and re-inserts the
+  selected entries through `insert_entry` rather than copying file text,
+  so ordering and group placement are always canonical. Export never fails
+  on overlay warnings — sharing a drifted entry is legitimate.
+- A mixed memory+logic selection is split by the command layer into two
+  sibling files (`name.xml` for infoic entries, `name-logicic.xml` for
+  logicic entries) because every overlay document is single-root-kind; the
+  GUI reports both paths in its status line.
+- `import_root_kind` identifies the file before any validation — the command
+  layer cannot pick which overlay/base to validate against until it knows
+  the root element. File-level failures (malformed XML, wrong root, no `<ic>`
+  elements) abort here with a single error; there is no partial preview.
+- `preview_import(base, existing_overlay, import_text)` validates every
+  entry against **both** databases. Hard errors (entry unimportable):
+  missing/invalid device names, invalid manufacturer text, sections invalid
+  for the root kind, duplicate aliases *within the import file itself*
+  (exactly one of the duplicates carries the error), and alias collisions
+  with existing custom entries — two custom entries with the same alias
+  would be ambiguous. Warnings (importable, pre-ticked): aliases that would
+  **override a built-in device** — intentional and legitimate — and missing
+  `x-donor` sources. Collision detection compares every comma-separated
+  alias case-insensitively, not just primary names — matching the
+  merge-time first-match-wins semantics.
+- `apply_import` re-runs the full preview validation at confirm time rather
+  than trusting the earlier preview — the overlay may have changed while
+  the confirm dialog sat open. It is all-or-nothing: any hard error on any
+  selected entry aborts before the first insertion, and the merged result
+  is well-formedness-checked before returning. The actual write goes through
+  the same tmp+rename atomic path as all overlay writes.
+- Imported spans are inserted verbatim (minus nothing, plus nothing) —
+  `x-user="1"` provenance is injected at merge-load time, not stored in the
+  file, so shared files stay byte-identical to hand-authored ones.
+- In the GUI, picking a new import file clears the previous preview before
+  the pick — file-level errors must never render under a stale preview.
+
+## Deferred / out of scope here
+
+- `.ULI` compatibility, ONFI identification, embedded pin maps,
+  logic-vector editor UI
+- friendly per-section VPP/VDD/VCC editing (requires model-correct encoding;
+  raw packed voltage override is expert-only)

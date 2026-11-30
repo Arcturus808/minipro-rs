@@ -71,6 +71,10 @@ export interface DeviceInfo {
   /** Selection-time warnings for dangerous/misleading database entries
    *  (Device::warnings — e.g. the TMS2716 wrong-pinout clone). */
   warnings: string[];
+  /** True when this device came from the user's custom overlay. */
+  custom: boolean;
+  /** True when the custom entry shadows a built-in alias. */
+  custom_override: boolean;
 }
 
 export interface IcspWire {
