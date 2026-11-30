@@ -532,7 +532,7 @@ A careful test-first workflow is essential:
 1. Select the closest supported device.
 2. Leave the expected chip ID blank/zero until the real silicon has been read.
 3. Create the entry, select it, and test read/blank/erase/write behavior carefully on a non-critical chip.
-4. Use **Read ID from inserted chip** or the normal Chip ID operation to record the real ID, then edit the entry.
+4. Use the editor's **Read ID** button or the normal Chip ID operation to record the real ID, then edit the entry.
 5. Treat incorrect voltage or geometry overrides as hazardous: they can drive incorrect voltages or program incorrect addresses. Parameter overrides should come from the chip datasheet, not guesswork.
 
 Entries can be created for TL866A/CS, TL866II+/T48/T56, and T76 database sections independently. User-defined entries appear with a distinct color in GUI search results; overrides of built-in names use an amber variant. The TUI marks them with `*`.
