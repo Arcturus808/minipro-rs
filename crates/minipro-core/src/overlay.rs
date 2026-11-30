@@ -367,8 +367,8 @@ impl std::fmt::Display for OverlayWarning {
         match self {
             OverlayWarning::DonorMissing { entry, donor } => write!(
                 f,
-                "custom entry '{entry}': source device '{donor}' no longer exists in the \
-                 database — recreate the entry from a current device"
+                "The device the custom entry '{entry}' was copied from ('{donor}') no \
+                 longer exists in the database — recreate the entry from a current device"
             ),
             OverlayWarning::DonorPinMapDrift {
                 entry,
@@ -377,9 +377,10 @@ impl std::fmt::Display for OverlayWarning {
                 donor_pin_map,
             } => write!(
                 f,
-                "custom entry '{entry}': database update changed source device '{donor}' \
-                 pin routing (entry copied with pin_map {entry_pin_map}, source now \
-                 uses {donor_pin_map}) — recreate the entry before use"
+                "The device database has changed since the custom entry '{entry}' was \
+                 copied from '{donor}', so its pin connection settings may no longer \
+                 be correct — recreate the entry before use \
+                 (pin_map {entry_pin_map}, source now {donor_pin_map})"
             ),
         }
     }
@@ -2169,6 +2170,280 @@ pub fn backup_if_malformed(path: &Path, text: &str) -> std::io::Result<Option<st
     Ok(Some(backup))
 }
 
+// ── Import/export sharing ─────────────────────────────────────────────────
+
+/// One entry parsed from an import file, with validation results attached.
+/// `errors` exclude the entry from import; `warnings` import anyway but are
+/// surfaced in the preview (overrides, missing source devices).
+#[derive(Debug, Clone)]
+pub struct ImportEntryPreview {
+    /// Database section the entry targets.
+    pub section: String,
+    /// Manufacturer group from the file.
+    pub group: String,
+    /// Primary (first comma-separated) device name.
+    pub name: String,
+    /// Every comma-separated alias, primary first.
+    pub aliases: Vec<String>,
+    /// Recorded source device, when present.
+    pub donor: Option<String>,
+    /// Hard problems — the entry cannot be imported.
+    pub errors: Vec<String>,
+    /// Advisory problems — the entry imports but needs user awareness.
+    pub warnings: Vec<String>,
+    /// Raw `<ic>` span for the merge step.
+    span: String,
+}
+
+/// Parsed import file with per-entry validation.
+#[derive(Debug, Clone)]
+pub struct ImportPreview {
+    /// Root database kind: `infoic` or `logicic` — decides which overlay
+    /// file the entries merge into.
+    pub database: String,
+    /// Every entry found in the file, in document order.
+    pub entries: Vec<ImportEntryPreview>,
+}
+
+/// Name of the root element — `infoic` for device overlays, `logicic` for
+/// logic-vector overlays. Anything else is not a custom-entry export.
+fn root_element_name(xml: &str) -> Option<String> {
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
+                return Some(String::from_utf8_lossy(e.name().as_ref()).into_owned());
+            }
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+/// True when `section` is valid inside a file rooted at `database`
+/// (`infoic` or `logicic`).
+fn section_valid_for_root(database: &str, section: &str) -> bool {
+    if database == "logicic" {
+        section.eq_ignore_ascii_case("LOGIC")
+    } else {
+        canonical_section(section).is_some()
+    }
+}
+
+/// Identify which database kind an import file belongs to — `infoic` or
+/// `logicic` — without validating its entries. The command layer needs this
+/// before it can pick which overlay file and base database to validate
+/// against.
+pub fn import_root_kind(import_text: &str) -> Result<&'static str, String> {
+    if !xml_is_well_formed(import_text) {
+        return Err(
+            "the file is not well-formed XML; export files must be valid overlay documents".into(),
+        );
+    }
+    match root_element_name(import_text).as_deref() {
+        Some("infoic") => Ok("infoic"),
+        Some("logicic") => Ok("logicic"),
+        Some(other) => Err(format!(
+            "the file is not a custom-entry export: root element is '{other}', expected 'infoic' or 'logicic'"
+        )),
+        None => Err("the file does not contain an XML document".into()),
+    }
+}
+
+/// Parse and validate a prospective import file against the base database
+/// and the existing overlay it would merge into. Nothing is written — this
+/// is the validate-before-write half of the sharing flow. `base` must be the
+/// base text matching the file's root kind (infoic or logicic).
+pub fn preview_import(
+    base: &str,
+    existing_overlay: &str,
+    import_text: &str,
+) -> Result<ImportPreview, String> {
+    let database = import_root_kind(import_text)?.to_string();
+
+    let extracted = extract_ics(import_text);
+    if extracted.is_empty() {
+        return Err("the file contains no device entries".into());
+    }
+
+    let mut entries = Vec::new();
+    for (idx, raw) in extracted.iter().enumerate() {
+        let aliases = span_aliases(&raw.span);
+        let name = aliases.first().cloned().unwrap_or_default();
+        let donor = span_attr(&raw.span, b"x-donor");
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+
+        if aliases.is_empty() {
+            errors.push("entry has no device name".to_string());
+        } else {
+            for alias in &aliases {
+                if let Err(e) = validate_text_field("device name", alias) {
+                    errors.push(e);
+                    break;
+                }
+            }
+        }
+        if let Err(e) = validate_text_field("manufacturer/group", &raw.group) {
+            errors.push(e);
+        }
+        if !section_valid_for_root(&database, &raw.section) {
+            errors.push(format!(
+                "unknown database section '{}' for a {database} file",
+                raw.section
+            ));
+        }
+
+        // Duplicate aliases inside the import file itself — both copies of
+        // a name cannot merge into the same overlay. Only earlier entries
+        // are compared so exactly one of the duplicates carries the error.
+        for other in &extracted[..idx] {
+            if !other.section.eq_ignore_ascii_case(&raw.section) {
+                continue;
+            }
+            if let Some(alias) = aliases_overlap(&aliases, &span_aliases(&other.span)) {
+                errors.push(format!(
+                    "alias '{alias}' is used by more than one entry in the import file"
+                ));
+                break;
+            }
+        }
+
+        if errors.is_empty() {
+            for conflict in overlay_alias_conflicts(existing_overlay, &aliases, &[]) {
+                errors.push(format!(
+                    "{conflict} — delete or rename the existing entry first"
+                ));
+            }
+            warnings.extend(base_alias_warnings(base, &raw.section, &aliases));
+            if database == "infoic" {
+                if let Some(donor) = donor.as_deref().filter(|d| !d.is_empty()) {
+                    if find_ic_pin_map(base, &raw.section, donor).is_none() {
+                        warnings.push(format!(
+                            "source device '{donor}' does not exist in {} — the copied \
+                             parameters may not match any device in this database",
+                            raw.section
+                        ));
+                    }
+                }
+            }
+        }
+
+        entries.push(ImportEntryPreview {
+            section: raw.section.clone(),
+            group: raw.group.clone(),
+            name,
+            aliases,
+            donor,
+            errors,
+            warnings,
+            span: raw.span.clone(),
+        });
+    }
+
+    Ok(ImportPreview { database, entries })
+}
+
+/// Export the named entries from `overlay` as a standalone overlay document
+/// — the same schema as the overlay file itself, so exports re-import
+/// cleanly and remain hand-editable. `names` are primary entry names;
+/// every section entry belonging to each logical device is included.
+pub fn export_entries(overlay: &str, names: &[String], is_logic: bool) -> Result<String, String> {
+    let all = list_entries(overlay);
+    let mut missing: Vec<String> = Vec::new();
+    let mut selected: Vec<&CustomEntry> = Vec::new();
+    for wanted in names {
+        let matches: Vec<_> = all
+            .iter()
+            .filter(|e| e.name.eq_ignore_ascii_case(wanted))
+            .collect();
+        if matches.is_empty() {
+            missing.push(wanted.clone());
+        } else {
+            selected.extend(matches);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "entries not found in the overlay: {}",
+            missing.join(", ")
+        ));
+    }
+
+    let mut out = skeleton(is_logic).to_string();
+    for entry in selected {
+        out = insert_entry(&out, &entry.section, &entry.group, &entry.span);
+    }
+    Ok(out)
+}
+
+/// Merge the named entries from an import file into the overlay text.
+/// Re-validates everything the preview checked — the caller may have spent
+/// minutes in the confirm dialog while the overlay changed underneath.
+/// All-or-nothing: any hard error aborts before a single insertion, so the
+/// overlay is never partially merged. Returns the new overlay text and the
+/// primary names imported.
+pub fn apply_import(
+    existing_overlay: &str,
+    import_text: &str,
+    base: &str,
+    names: &[String],
+) -> Result<(String, Vec<String>), String> {
+    let preview = preview_import(base, existing_overlay, import_text)?;
+    if names.is_empty() {
+        return Err("no entries selected for import".into());
+    }
+
+    let mut chosen: Vec<&ImportEntryPreview> = Vec::new();
+    let mut missing = Vec::new();
+    for wanted in names {
+        let matches: Vec<_> = preview
+            .entries
+            .iter()
+            .filter(|e| e.name.eq_ignore_ascii_case(wanted))
+            .collect();
+        if matches.is_empty() {
+            missing.push(wanted.clone());
+        } else {
+            chosen.extend(matches);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "entries not found in the import file: {}",
+            missing.join(", ")
+        ));
+    }
+
+    let mut hard_errors = Vec::new();
+    for entry in &chosen {
+        for error in &entry.errors {
+            hard_errors.push(format!("{}: {error}", entry.name));
+        }
+    }
+    if !hard_errors.is_empty() {
+        return Err(format!(
+            "cannot import entries with errors:\n{}",
+            hard_errors.join("\n")
+        ));
+    }
+
+    let mut out = existing_overlay.to_string();
+    let mut imported = Vec::new();
+    for entry in chosen {
+        out = insert_entry(&out, &entry.section, &entry.group, &entry.span);
+        if !imported.iter().any(|n: &String| n == &entry.name) {
+            imported.push(entry.name.clone());
+        }
+    }
+    if !xml_is_well_formed(&out) {
+        return Err("the merge produced malformed XML; the overlay was left unchanged".into());
+    }
+    Ok((out, imported))
+}
+
 #[cfg(test)]
 mod write_path_tests {
     use super::*;
@@ -2752,5 +3027,224 @@ mod write_path_tests {
             std::fs::remove_file(entry.unwrap().path()).ok();
         }
         std::fs::remove_dir(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use super::*;
+
+    const BASE: &str = r#"<?xml version="1.0"?>
+<infoic>
+  <database type="INFOIC2PLUS">
+    <manufacturer name="WINBOND">
+      <ic name="W25Q32BV, W25Q32FV" type="1" protocol_id="0x03" variant="0x00"
+          read_buffer_size="0x00" write_buffer_size="0x100" code_memory_size="0x00400000"
+          data_memory_size="0x00" data_memory2_size="0x00" chip_id="0x00ef4016"
+          pin_map="0x09" package_details="0x08000000" voltages="0x9310"
+          pulse_delay="0x64"/>
+    </manufacturer>
+  </database>
+</infoic>"#;
+
+    fn overlay_with_entry() -> String {
+        let mut out = skeleton(false).to_string();
+        out = insert_entry(
+            &out,
+            "INFOIC2PLUS",
+            "XMC",
+            r#"<ic name="XM25QH32B" type="1" protocol_id="0x03" pin_map="0x09" chip_id="0x00000000" x-donor="W25Q32BV" x-user="1"/>"#,
+        );
+        out = insert_entry(
+            &out,
+            "INFOIC2PLUS",
+            "XMC",
+            r#"<ic name="XM25QH64B" type="1" protocol_id="0x03" pin_map="0x09" chip_id="0x00000000" x-donor="W25Q32BV" x-user="1"/>"#,
+        );
+        out
+    }
+
+    #[test]
+    fn export_round_trips_through_import_preview() {
+        let overlay = overlay_with_entry();
+        let exported = export_entries(&overlay, &["XM25QH32B".into()], false).unwrap();
+        assert!(xml_is_well_formed(&exported), "{exported}");
+        assert!(exported.contains("XM25QH32B"));
+        assert!(!exported.contains("XM25QH64B"));
+
+        // Re-importing into an empty overlay yields a clean preview.
+        let preview = preview_import(BASE, skeleton(false), &exported).unwrap();
+        assert_eq!(preview.database, "infoic");
+        assert_eq!(preview.entries.len(), 1);
+        assert!(
+            preview.entries[0].errors.is_empty(),
+            "{:?}",
+            preview.entries[0].errors
+        );
+    }
+
+    #[test]
+    fn export_missing_entry_errors() {
+        let overlay = overlay_with_entry();
+        let err = export_entries(&overlay, &["NOPE".into()], false).unwrap_err();
+        assert!(err.contains("NOPE"), "{err}");
+    }
+
+    #[test]
+    fn preview_rejects_malformed_and_wrong_root() {
+        let err = preview_import(BASE, skeleton(false), "<infoic><database>").unwrap_err();
+        assert!(err.contains("well-formed"), "{err}");
+
+        let err = preview_import(BASE, skeleton(false), "<html><body/></html>").unwrap_err();
+        assert!(err.contains("root element"), "{err}");
+
+        let err = preview_import(BASE, skeleton(false), "<infoic>\n</infoic>").unwrap_err();
+        assert!(err.contains("no device entries"), "{err}");
+    }
+
+    #[test]
+    fn preview_flags_overlay_collision_as_error() {
+        let overlay = overlay_with_entry();
+        let exported = export_entries(&overlay, &["XM25QH32B".into()], false).unwrap();
+        // Same file imported back into the overlay it came from — collision.
+        let preview = preview_import(BASE, &overlay, &exported).unwrap();
+        let errors = &preview.entries[0].errors;
+        assert!(!errors.is_empty());
+        assert!(
+            errors.iter().any(|e| e.contains("already used")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn preview_warns_on_base_shadow_and_missing_donor() {
+        let import = r#"<?xml version="1.0"?>
+<infoic>
+  <database type="INFOIC2PLUS">
+    <custom name="XMC">
+      <ic name="W25Q32FV" type="1" pin_map="0x09" x-donor="W25Q32BV"/>
+      <ic name="ZZTEST1" type="1" pin_map="0x09" x-donor="NOSUCHCHIP"/>
+    </custom>
+  </database>
+</infoic>"#;
+        let preview = preview_import(BASE, skeleton(false), import).unwrap();
+        let shadow = &preview.entries[0];
+        assert!(shadow.errors.is_empty(), "{:?}", shadow.errors);
+        assert!(
+            shadow
+                .warnings
+                .iter()
+                .any(|w| w.contains("shadows built-in")),
+            "{:?}",
+            shadow.warnings
+        );
+
+        let missing = &preview.entries[1];
+        assert!(missing.errors.is_empty(), "{:?}", missing.errors);
+        assert!(
+            missing.warnings.iter().any(|w| w.contains("NOSUCHCHIP")),
+            "{:?}",
+            missing.warnings
+        );
+    }
+
+    #[test]
+    fn preview_flags_in_file_duplicates_and_bad_sections() {
+        let import = r#"<?xml version="1.0"?>
+<infoic>
+  <database type="INFOIC2PLUS">
+    <custom name="XMC">
+      <ic name="DUPA,DUPC" type="1" pin_map="0x09"/>
+      <ic name="DUPB,DUPC" type="1" pin_map="0x09"/>
+    </custom>
+  </database>
+  <database type="BOGUS">
+    <custom name="XMC">
+      <ic name="ZZTEST2" type="1" pin_map="0x09"/>
+    </custom>
+  </database>
+</infoic>"#;
+        let preview = preview_import(BASE, skeleton(false), import).unwrap();
+        assert!(
+            preview.entries[0].errors.is_empty(),
+            "{:?}",
+            preview.entries[0].errors
+        );
+        assert!(
+            preview.entries[1]
+                .errors
+                .iter()
+                .any(|e| e.contains("more than one entry")),
+            "{:?}",
+            preview.entries[1].errors
+        );
+        assert!(
+            preview.entries[2]
+                .errors
+                .iter()
+                .any(|e| e.contains("unknown database section")),
+            "{:?}",
+            preview.entries[2].errors
+        );
+    }
+
+    #[test]
+    fn apply_import_merges_and_is_all_or_nothing() {
+        let import = r#"<?xml version="1.0"?>
+<infoic>
+  <database type="INFOIC2PLUS">
+    <custom name="XMC">
+      <ic name="XM25QH32B" type="1" pin_map="0x09" x-donor="W25Q32BV"/>
+    </custom>
+  </database>
+  <database type="INFOICT76">
+    <custom name="XMC">
+      <ic name="XM25QH32B" type="1" pin_map="0x19" x-donor="W25Q32BV"/>
+    </custom>
+  </database>
+</infoic>"#;
+        // Both section rows merge for one logical name.
+        let (text, names) =
+            apply_import(skeleton(false), import, BASE, &["XM25QH32B".into()]).unwrap();
+        assert_eq!(names, vec!["XM25QH32B".to_string()]);
+        assert!(xml_is_well_formed(&text), "{text}");
+        assert_eq!(list_entries(&text).len(), 2);
+
+        // A collision anywhere aborts the whole merge.
+        let err = apply_import(&text, import, BASE, &["XM25QH32B".into()]).unwrap_err();
+        assert!(err.contains("cannot import"), "{err}");
+        assert_eq!(list_entries(&text).len(), 2, "overlay must be unchanged");
+    }
+
+    #[test]
+    fn logic_entries_round_trip_with_vectors() {
+        let mut overlay = skeleton(true).to_string();
+        overlay = insert_entry(
+            &overlay,
+            "LOGIC",
+            "TEST",
+            "<ic name=\"ZZT7400\" type=\"5\" voltage=\"5V\" pins=\"14\">\n        <vector id=\"00\"> 0 0 H 0 0 H G H 0 0 H 0 0 V </vector>\n      </ic>",
+        );
+        let exported = export_entries(&overlay, &["ZZT7400".into()], true).unwrap();
+        assert!(exported.contains("<vector"), "{exported}");
+
+        let preview = preview_import(overlay.as_str(), skeleton(true), &exported).unwrap();
+        assert_eq!(preview.database, "logicic");
+        assert!(
+            preview.entries[0].errors.is_empty(),
+            "{:?}",
+            preview.entries[0].errors
+        );
+
+        let (text, _) = apply_import(
+            skeleton(true),
+            &exported,
+            overlay.as_str(),
+            &["ZZT7400".into()],
+        )
+        .unwrap();
+        assert!(text.contains("<vector"), "{text}");
+        assert!(text.contains("ZZT7400"));
+        assert!(xml_is_well_formed(&text), "{text}");
     }
 }

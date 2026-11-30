@@ -168,9 +168,51 @@ GUI search rows use color plus tooltip rather than width-consuming badges.
 The TUI reserves one column for a single-width `*` suffix on custom entries
 and repeats “user-defined entry” in the selected panel.
 
+## Import/export sharing (M6)
+
+Export and import are overlay-fragment operations — the wire format *is* the
+overlay schema, so sharing, importing, and hand-editing round-trip through
+one parser with no second format.
+
+- `export_entries(overlay, names, is_logic)` rebuilds a standalone overlay
+  document from scratch: it starts from `skeleton()` and re-inserts the
+  selected entries through `insert_entry` rather than copying file text,
+  so ordering and group placement are always canonical. Export never fails
+  on overlay warnings — sharing a drifted entry is legitimate.
+- A mixed memory+logic selection is split by the command layer into two
+  sibling files (`name.xml` for infoic entries, `name-logicic.xml` for
+  logicic entries) because every overlay document is single-root-kind; the
+  GUI reports both paths in its status line.
+- `import_root_kind` identifies the file before any validation — the command
+  layer cannot pick which overlay/base to validate against until it knows
+  the root element. File-level failures (malformed XML, wrong root, no `<ic>`
+  elements) abort here with a single error; there is no partial preview.
+- `preview_import(base, existing_overlay, import_text)` validates every
+  entry against **both** databases. Hard errors (entry unimportable):
+  missing/invalid device names, invalid manufacturer text, sections invalid
+  for the root kind, duplicate aliases *within the import file itself*
+  (exactly one of the duplicates carries the error), and alias collisions
+  with existing custom entries — two custom entries with the same alias
+  would be ambiguous. Warnings (importable, pre-ticked): aliases that would
+  **override a built-in device** — intentional and legitimate — and missing
+  `x-donor` sources. Collision detection compares every comma-separated
+  alias case-insensitively, not just primary names — matching the
+  merge-time first-match-wins semantics.
+- `apply_import` re-runs the full preview validation at confirm time rather
+  than trusting the earlier preview — the overlay may have changed while
+  the confirm dialog sat open. It is all-or-nothing: any hard error on any
+  selected entry aborts before the first insertion, and the merged result
+  is well-formedness-checked before returning. The actual write goes through
+  the same tmp+rename atomic path as all overlay writes.
+- Imported spans are inserted verbatim (minus nothing, plus nothing) —
+  `x-user="1"` provenance is injected at merge-load time, not stored in the
+  file, so shared files stay byte-identical to hand-authored ones.
+- In the GUI, picking a new import file clears the previous preview before
+  the pick — file-level errors must never render under a stale preview.
+
 ## Deferred / out of scope here
 
-- `.ULI` compatibility, export/import sharing, ONFI identification, embedded
-  pin maps, logic-vector editor UI
+- `.ULI` compatibility, ONFI identification, embedded pin maps,
+  logic-vector editor UI
 - friendly per-section VPP/VDD/VCC editing (requires model-correct encoding;
   raw packed voltage override is expert-only)

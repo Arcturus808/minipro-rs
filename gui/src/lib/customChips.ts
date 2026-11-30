@@ -125,3 +125,42 @@ export function updateCustomChip(originalName: string, input: ChipFormInput): Pr
 export function deleteCustomChip(name: string): Promise<CustomWriteResult> {
   return invoke("delete_custom_chip_entry", { name });
 }
+
+export interface CustomExportResult {
+  files: string[];
+  exported: string[];
+}
+
+export interface ImportEntryPreview {
+  section: string;
+  group: string;
+  name: string;
+  aliases: string[];
+  donor: string | null;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface CustomImportPreview {
+  database: string;
+  entries: ImportEntryPreview[];
+}
+
+export interface CustomImportResult {
+  imported: string[];
+  warnings: string[];
+  path: string;
+  backup: string | null;
+}
+
+export function exportCustomEntries(names: string[], path: string): Promise<CustomExportResult> {
+  return invoke("export_custom_entries", { names, path });
+}
+
+export function previewCustomImport(path: string): Promise<CustomImportPreview> {
+  return invoke("preview_custom_import", { path });
+}
+
+export function importCustomEntries(path: string, names: string[]): Promise<CustomImportResult> {
+  return invoke("import_custom_entries", { path, names });
+}

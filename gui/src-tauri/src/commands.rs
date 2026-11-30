@@ -481,6 +481,18 @@ fn custom_infoic_overlay_path() -> Result<PathBuf, String> {
         })
 }
 
+/// Overlay path for either database kind (`infoic` or `logicic`).
+fn custom_overlay_path_for(database: &str) -> Result<(PathBuf, bool), String> {
+    let (filename, is_logic) = match database {
+        "infoic" => (minipro_core::overlay::CUSTOM_INFOIC_FILENAME, false),
+        "logicic" => (minipro_core::overlay::CUSTOM_LOGICIC_FILENAME, true),
+        other => return Err(format!("unknown overlay database kind '{other}'")),
+    };
+    let path = minipro_core::database::overlay_file_path(filename)
+        .ok_or_else(|| format!("could not determine the per-user data directory for {filename}"))?;
+    Ok((path, is_logic))
+}
+
 fn read_custom_infoic_overlay() -> Result<(PathBuf, String), String> {
     let path = custom_infoic_overlay_path()?;
     let text = minipro_core::overlay::read_overlay_or_skeleton(&path, false)
@@ -3940,6 +3952,255 @@ pub async fn delete_custom_chip_entry(
     state_after.load_device_names().map_err(|e| e.to_string())?;
     state_after.set_device(None).map_err(|e| e.to_string())?;
     Ok(custom_write_result(plan, &path, backup))
+}
+
+// ── Custom entry import/export sharing ──────────────────────────────────────
+
+#[derive(Serialize)]
+pub struct CustomExportResultDto {
+    /// Files actually written — usually one; two when the selection spans
+    /// both database kinds (the logicic part gets a `-logicic` suffix).
+    files: Vec<String>,
+    /// Logical entry names exported.
+    exported: Vec<String>,
+}
+
+/// Export the selected entries as standalone overlay documents.
+///
+/// Exports are schema-identical to the overlay files themselves, so they
+/// re-import cleanly and stay hand-editable. A selection spanning both
+/// database kinds writes two files: the chosen path for the `infoic` part
+/// and `<stem>-logicic<ext>` for the logic part.
+#[tauri::command]
+pub async fn export_custom_entries(
+    names: Vec<String>,
+    path: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<CustomExportResultDto, String> {
+    if names.is_empty() {
+        return Err("no entries selected for export".to_string());
+    }
+    let state_write = (*state).clone();
+    tokio::task::spawn_blocking(move || {
+        let _overlay_guard = state_write
+            .custom_overlay_lock
+            .lock()
+            .map_err(|e| e.to_string())?;
+
+        let mut by_kind: Vec<(&str, Vec<String>, bool)> =
+            vec![("infoic", Vec::new(), false), ("logicic", Vec::new(), true)];
+        let mut missing = Vec::new();
+        let overlays: Vec<(String, bool)> = ["infoic", "logicic"]
+            .iter()
+            .map(|kind| {
+                let (path, is_logic) = custom_overlay_path_for(kind)?;
+                let text = minipro_core::overlay::read_overlay_or_skeleton(&path, is_logic)
+                    .map_err(|e| format!("failed to read {}: {}", path.display(), e))?;
+                Ok::<_, String>((text, is_logic))
+            })
+            .collect::<Result<_, _>>()?;
+
+        for name in &names {
+            let mut found = false;
+            for (idx, (text, _)) in overlays.iter().enumerate() {
+                if minipro_core::overlay::list_entries(text)
+                    .iter()
+                    .any(|e| e.name.eq_ignore_ascii_case(name))
+                {
+                    by_kind[idx].1.push(name.clone());
+                    found = true;
+                }
+            }
+            if !found {
+                missing.push(name.clone());
+            }
+        }
+        if !missing.is_empty() {
+            return Err(format!(
+                "entries not found in any overlay: {}",
+                missing.join(", ")
+            ));
+        }
+
+        let target = PathBuf::from(&path);
+        let multi = by_kind
+            .iter()
+            .filter(|(_, names, _)| !names.is_empty())
+            .count()
+            > 1;
+        let mut files = Vec::new();
+        let mut exported = Vec::new();
+        for (kind, kind_names, is_logic) in &by_kind {
+            if kind_names.is_empty() {
+                continue;
+            }
+            let (text, _) = &overlays[if *is_logic { 1 } else { 0 }];
+            let document = minipro_core::overlay::export_entries(text, kind_names, *is_logic)?;
+            let out_path = if multi && *kind == "logicic" {
+                let stem = target
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("custom-entries");
+                let ext = target
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|e| format!(".{e}"))
+                    .unwrap_or_default();
+                target.with_file_name(format!("{stem}-logicic{ext}"))
+            } else {
+                target.clone()
+            };
+            minipro_core::overlay::write_overlay_atomic(&out_path, &document)
+                .map_err(|e| format!("failed to write {}: {}", out_path.display(), e))?;
+            files.push(out_path.display().to_string());
+            exported.extend(kind_names.iter().cloned());
+        }
+
+        Ok(CustomExportResultDto { files, exported })
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))?
+}
+
+#[derive(Serialize)]
+pub struct CustomImportEntryDto {
+    section: String,
+    group: String,
+    name: String,
+    aliases: Vec<String>,
+    donor: Option<String>,
+    errors: Vec<String>,
+    warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct CustomImportPreviewDto {
+    /// `infoic` or `logicic` — which overlay file the entries would merge into.
+    database: String,
+    entries: Vec<CustomImportEntryDto>,
+}
+
+fn import_entry_dto(entry: minipro_core::overlay::ImportEntryPreview) -> CustomImportEntryDto {
+    CustomImportEntryDto {
+        section: entry.section,
+        group: entry.group,
+        name: entry.name,
+        aliases: entry.aliases,
+        donor: entry.donor,
+        errors: entry.errors,
+        warnings: entry.warnings,
+    }
+}
+
+fn load_base_text_for(db: &DatabasePaths, database: &str) -> Result<String, String> {
+    let source = match database {
+        "infoic" => db.infoic.base_source(),
+        _ => db.logicic.base_source(),
+    };
+    source
+        .load()
+        .map_err(|e| format!("failed to load base {database} database: {e}"))
+}
+
+/// Validate an import file without writing anything — the preview half of
+/// the sharing flow. Entry-level errors mark rows that cannot import;
+/// warnings (built-in overrides, missing source devices) import but are
+/// surfaced for confirmation.
+#[tauri::command]
+pub async fn preview_custom_import(
+    path: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<CustomImportPreviewDto, String> {
+    let db = get_db_paths(&state)?;
+    tokio::task::spawn_blocking(move || {
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("failed to read {path}: {e}"))?;
+        let kind = minipro_core::overlay::import_root_kind(&text)?;
+        let base = load_base_text_for(&db, kind)?;
+        let (overlay_path, is_logic) = custom_overlay_path_for(kind)?;
+        let overlay = minipro_core::overlay::read_overlay_or_skeleton(&overlay_path, is_logic)
+            .map_err(|e| format!("failed to read {}: {}", overlay_path.display(), e))?;
+        let preview = minipro_core::overlay::preview_import(&base, &overlay, &text)?;
+        Ok(CustomImportPreviewDto {
+            database: preview.database,
+            entries: preview.entries.into_iter().map(import_entry_dto).collect(),
+        })
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))?
+}
+
+#[derive(Serialize)]
+pub struct CustomImportResultDto {
+    /// Logical entry names imported.
+    imported: Vec<String>,
+    /// Warnings attached to the imported entries (overrides, missing donors).
+    warnings: Vec<String>,
+    /// Overlay file written.
+    path: String,
+    /// Backup of a malformed pre-existing overlay, when one was written.
+    backup: Option<String>,
+}
+
+/// Merge the confirmed entries from an import file into the overlay.
+///
+/// Validation runs again inside the overlay lock — the preview may be stale
+/// if the overlay changed since. Entries carrying preview errors abort the
+/// whole merge; nothing is written unless every selected entry is clean.
+#[tauri::command]
+pub async fn import_custom_entries(
+    path: String,
+    names: Vec<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<CustomImportResultDto, String> {
+    if names.is_empty() {
+        return Err("no entries selected for import".to_string());
+    }
+    let db = get_db_paths(&state)?;
+    let state_after = (*state).clone();
+    let state_write = state_after.clone();
+    let (imported, warnings, overlay_path, backup) = tokio::task::spawn_blocking(move || {
+        let _overlay_guard = state_write
+            .custom_overlay_lock
+            .lock()
+            .map_err(|e| e.to_string())?;
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("failed to read {path}: {e}"))?;
+        let kind = minipro_core::overlay::import_root_kind(&text)?;
+        let base = load_base_text_for(&db, kind)?;
+        let (overlay_path, is_logic) = custom_overlay_path_for(kind)?;
+        let overlay = minipro_core::overlay::read_overlay_or_skeleton(&overlay_path, is_logic)
+            .map_err(|e| format!("failed to read {}: {}", overlay_path.display(), e))?;
+
+        let preview = minipro_core::overlay::preview_import(&base, &overlay, &text)?;
+        let mut warnings = Vec::new();
+        for entry in &preview.entries {
+            if names.iter().any(|n| n.eq_ignore_ascii_case(&entry.name)) {
+                warnings.extend(
+                    entry
+                        .warnings
+                        .iter()
+                        .map(|w| format!("{}: {w}", entry.name)),
+                );
+            }
+        }
+
+        let (merged, imported) =
+            minipro_core::overlay::apply_import(&overlay, &text, &base, &names)?;
+        let backup = persist_overlay_plan(&overlay_path, &overlay, &merged)?;
+        Ok::<_, String>((imported, warnings, overlay_path, backup))
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))??;
+
+    state_after.load_device_names().map_err(|e| e.to_string())?;
+    state_after.set_device(None).map_err(|e| e.to_string())?;
+    Ok(CustomImportResultDto {
+        imported,
+        warnings,
+        path: overlay_path.display().to_string(),
+        backup: backup.map(|p| p.display().to_string()),
+    })
 }
 
 /// Return expanded programmer details (no USB reconnection required).

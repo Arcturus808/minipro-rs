@@ -6,14 +6,19 @@
     CUSTOM_SECTIONS,
     cloneCustomChip,
     deleteCustomChip,
+    exportCustomEntries,
+    importCustomEntries,
     listCustomEntries,
+    previewCustomImport,
     rankCustomDonors,
     updateCustomChip,
     validateCustomChip,
     type CustomDonor,
     type CustomEntry,
+    type CustomImportPreview,
     type ChipFormInput,
   } from "../customChips";
+  import { confirmDialog, pickOpenFile, pickSaveFile } from "../file-dialog";
 
   let {
     initialName = "",
@@ -80,9 +85,14 @@
   let status = $state("");
   let showAdvanced = $state(false);
   let showHelp = $state(false);
-  let deleteArmed = $state(false);
   let readingChipId = $state(false);
   let donorRequestSeq = 0;
+  let exportSelection = $state<Set<string>>(new Set());
+  let exporting = $state(false);
+  let importPreview = $state<CustomImportPreview | null>(null);
+  let importPath = $state("");
+  let importSelection = $state<Set<string>>(new Set());
+  let importing = $state(false);
 
   let logicalEntries = $derived.by(() => {
     const map = new Map<string, LogicalEntry>();
@@ -150,7 +160,6 @@
     errors = [];
     warnings = [];
     status = "";
-    deleteArmed = false;
   }
 
   async function loadEntries() {
@@ -218,7 +227,6 @@
     errors = [];
     warnings = [];
     status = "";
-    deleteArmed = false;
     if (entry.donor) void rankDonors();
   }
 
@@ -305,10 +313,11 @@
   }
 
   async function removeEntry() {
-    if (!deleteArmed) {
-      deleteArmed = true;
-      return;
-    }
+    const confirmed = await confirmDialog(
+      "Delete custom entry",
+      `Delete the custom entry '${originalName}'? This removes it from your overlay file; built-in devices are not affected.`,
+    );
+    if (!confirmed) return;
     saving = true;
     errors = [];
     try {
@@ -323,7 +332,6 @@
       errors = [String(e)];
     } finally {
       saving = false;
-      deleteArmed = false;
     }
   }
 
@@ -333,11 +341,133 @@
       : [...sections, section].sort((a, b) => CUSTOM_SECTIONS.indexOf(a as any) - CUSTOM_SECTIONS.indexOf(b as any));
   }
 
+  // ── Import/export sharing ─────────────────────────────────────────────
+
+  type ImportRow = {
+    name: string;
+    group: string;
+    donor: string;
+    sections: string[];
+    errors: string[];
+    warnings: string[];
+  };
+
+  let importRows = $derived.by((): ImportRow[] => {
+    if (!importPreview) return [];
+    const map = new Map<string, ImportRow>();
+    for (const entry of importPreview.entries) {
+      const key = entry.name.toLowerCase();
+      const cur = map.get(key) ?? {
+        name: entry.name,
+        group: entry.group,
+        donor: entry.donor ?? "",
+        sections: [],
+        errors: [],
+        warnings: [],
+      };
+      if (!cur.sections.includes(entry.section)) cur.sections.push(entry.section);
+      for (const e of entry.errors) if (!cur.errors.includes(e)) cur.errors.push(e);
+      for (const w of entry.warnings) if (!cur.warnings.includes(w)) cur.warnings.push(w);
+      map.set(key, cur);
+    }
+    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+  });
+
+  let importableCount = $derived(
+    importRows.filter((r) => r.errors.length === 0 && importSelection.has(r.name.toLowerCase())).length,
+  );
+
+  function toggleExportSelect(key: string) {
+    const next = new Set(exportSelection);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    exportSelection = next;
+  }
+
+  async function exportSelected() {
+    if (exportSelection.size === 0) return;
+    const path = await pickSaveFile("Export custom entries", "custom-entries.xml", [
+      { name: "Custom entry export", extensions: ["xml"] },
+    ]);
+    if (!path) return;
+    exporting = true;
+    errors = [];
+    status = "";
+    try {
+      const names = logicalEntries
+        .filter((e) => exportSelection.has(`${e.database}:${e.name.toLowerCase()}`))
+        .map((e) => e.name);
+      const deduped = [...new Set(names)];
+      const result = await exportCustomEntries(deduped, path);
+      status = `Exported ${result.exported.length} entr${result.exported.length === 1 ? "y" : "ies"} to ${result.files.join(" and ")}`;
+      exportSelection = new Set();
+    } catch (e) {
+      errors = [String(e)];
+    } finally {
+      exporting = false;
+    }
+  }
+
+  async function startImport() {
+    const path = await pickOpenFile("Import custom entries");
+    if (!path) return;
+    cancelImport();
+    errors = [];
+    status = "";
+    try {
+      const preview = await previewCustomImport(path);
+      importPreview = preview;
+      importPath = path;
+      importSelection = new Set(
+        preview.entries
+          .filter((e) => e.errors.length === 0)
+          .map((e) => e.name.toLowerCase()),
+      );
+    } catch (e) {
+      errors = [String(e)];
+    }
+  }
+
+  function cancelImport() {
+    importPreview = null;
+    importPath = "";
+    importSelection = new Set();
+  }
+
+  function toggleImportEntry(key: string) {
+    const next = new Set(importSelection);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    importSelection = next;
+  }
+
+  async function confirmImport() {
+    if (!importPreview || importableCount === 0) return;
+    importing = true;
+    errors = [];
+    try {
+      const names = importRows
+        .filter((r) => r.errors.length === 0 && importSelection.has(r.name.toLowerCase()))
+        .map((r) => r.name);
+      const result = await importCustomEntries(importPath, names);
+      warnings = result.warnings;
+      status = `Imported ${result.imported.length} entr${result.imported.length === 1 ? "y" : "ies"}${result.backup ? "; malformed original backed up" : ""}`;
+      cancelImport();
+      await deselectDevice();
+      await loadEntries();
+    } catch (e) {
+      errors = [String(e)];
+    } finally {
+      importing = false;
+    }
+  }
+
   $effect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         if (showHelp) showHelp = false;
+        else if (importPreview) cancelImport();
         else onClose();
       }
     };
@@ -386,7 +516,7 @@
         <p class="text-xs opacity-60">Add a chip variant that uses the same programming and pinout as a supported device</p>
       </div>
       <div class="flex items-center gap-2">
-        <button class="btn preset-tonal text-xs px-2 py-1" onclick={() => showHelp = true} title="Custom chip help">?</button>
+        <button class="btn preset-tonal text-xs px-2 py-1 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" onclick={() => showHelp = true} title="Custom chip help">?</button>
         <button class="text-lg opacity-60 hover:opacity-100 px-2" onclick={onClose} title="Close">✕</button>
       </div>
     </div>
@@ -396,21 +526,37 @@
     {:else}
       <div class="editor-body">
         <aside class="entry-list">
-          <button class="btn preset-filled-primary-500 text-xs w-full py-2" onclick={() => resetClone(initialName)}>+ New custom entry</button>
+          <button class="btn preset-tonal text-xs w-full py-2 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" onclick={() => resetClone(initialName)}>+ New custom entry</button>
+          <div class="flex gap-2 mt-2">
+            <button class="btn preset-tonal text-xs flex-1 py-1 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" disabled={exporting} onclick={startImport} title="Import entries shared by another user">Import…</button>
+            <button class="btn preset-tonal text-xs flex-1 py-1 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" disabled={exporting || exportSelection.size === 0} onclick={exportSelected} title={exportSelection.size === 0 ? "Tick entries below to export them" : "Export ticked entries as a shareable file"}>
+              {exporting ? "Exporting…" : exportSelection.size > 0 ? `Export (${exportSelection.size})…` : "Export…"}
+            </button>
+          </div>
           <div class="text-xs font-semibold uppercase tracking-wide opacity-60 mt-3 mb-1">Existing entries</div>
           {#if logicalEntries.length === 0}
             <p class="text-xs opacity-50 py-3">No custom entries yet.</p>
           {:else}
             {#each logicalEntries as entry (entry.database + entry.name)}
-              <button
-                class="entry-row {mode === 'update' && originalName === entry.name ? 'entry-row-active' : ''}"
-                onclick={() => selectLogical(entry)}
-                disabled={entry.database !== 'infoic'}
-                title={entry.database !== 'infoic' ? 'Logic vector entries are read-only in this editor' : 'Edit entry'}
-              >
-                <span class="font-mono text-xs font-semibold truncate">{entry.name}</span>
-                <span class="text-[11px] opacity-70 truncate">{entry.group} · {entry.sections.length} section{entry.sections.length === 1 ? '' : 's'}{entry.database !== 'infoic' ? ' · logic' : ''}</span>
-              </button>
+              {@const key = `${entry.database}:${entry.name.toLowerCase()}`}
+              <div class="entry-item">
+                <input
+                  type="checkbox"
+                  class="entry-check"
+                  checked={exportSelection.has(key)}
+                  onchange={() => toggleExportSelect(key)}
+                  title="Select for export"
+                />
+                <button
+                  class="entry-row {mode === 'update' && originalName === entry.name ? 'entry-row-active' : ''}"
+                  onclick={() => selectLogical(entry)}
+                  disabled={entry.database !== 'infoic'}
+                  title={entry.database !== 'infoic' ? 'Logic vector entries are read-only in this editor' : 'Edit entry'}
+                >
+                  <span class="font-mono text-xs font-semibold truncate">{entry.name}</span>
+                  <span class="text-[11px] opacity-70 truncate">{entry.group} · {entry.sections.length} section{entry.sections.length === 1 ? '' : 's'}{entry.database !== 'infoic' ? ' · logic' : ''}</span>
+                </button>
+              </div>
             {/each}
           {/if}
           {#if overlayPath}
@@ -419,6 +565,46 @@
         </aside>
 
         <main class="editor-main">
+          {#if importPreview}
+            <div class="text-sm font-semibold">Import preview — {importPath.split(/[\\/]/).pop()}</div>
+            <p class="text-[13px] opacity-75 mt-1 leading-relaxed">
+              Entries with errors cannot be imported. Untick any entries you do not want —
+              imported entries appear in the list on the left alongside any you created yourself.
+            </p>
+            <div class="import-box mt-2">
+              {#each importRows as row (row.name.toLowerCase())}
+                {@const key = row.name.toLowerCase()}
+                {@const broken = row.errors.length > 0}
+                <label class="import-row {broken ? 'import-row-broken' : ''}">
+                  <input type="checkbox" disabled={broken} checked={importSelection.has(key)} onchange={() => toggleImportEntry(key)} />
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span class="font-mono text-sm font-semibold">{row.name}</span>
+                      <span class="text-[13px] opacity-70">{row.group} · {row.sections.join(", ")}{row.donor ? ` · from ${row.donor}` : ""}</span>
+                      {#if broken}
+                        <span class="import-badge import-badge-error">cannot import</span>
+                      {:else if row.warnings.length > 0}
+                        <span class="import-badge import-badge-warn">{row.warnings.some((w) => w.includes("shadows built-in")) ? "overrides built-in" : "warning"}</span>
+                      {/if}
+                    </div>
+                    {#each row.errors as e}<div class="text-[13px] import-error-text">{e}</div>{/each}
+                    {#each row.warnings as w}<div class="text-[13px] import-warn-text">{w}</div>{/each}
+                  </div>
+                </label>
+              {/each}
+            </div>
+
+            {#if errors.length > 0}
+              <div class="notice error">{#each errors as e}<div>{e}</div>{/each}</div>
+            {/if}
+
+            <div class="flex items-center gap-2 mt-4 pt-3 border-t border-surface-200-800">
+              <button class="btn preset-tonal text-sm px-4 py-2 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" disabled={importing || importableCount === 0} onclick={confirmImport}>
+                {importing ? "Importing…" : `Import ${importableCount} entr${importableCount === 1 ? "y" : "ies"}`}
+              </button>
+              <button class="btn preset-tonal text-sm px-3 py-2 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" disabled={importing} onclick={cancelImport}>Cancel</button>
+            </div>
+          {:else}
           {#if fileWarnings.length > 0}
             <div class="notice caution">{#each fileWarnings as w}<div>{w}</div>{/each}</div>
           {/if}
@@ -547,16 +733,17 @@
           {/if}
 
           <div class="flex items-center gap-2 mt-4 pt-3 border-t border-surface-200-800">
-            <button class="btn preset-filled-primary-500 text-sm px-4 py-2" disabled={!canSave} onclick={save}>
+            <button class="btn preset-tonal text-sm px-4 py-2 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" disabled={!canSave} onclick={save}>
               {saving ? "Saving…" : validating ? "Validating…" : mode === 'clone' ? "Create entry" : "Save changes"}
             </button>
             {#if mode === 'update'}
-              <button class="btn preset-tonal text-sm px-3 py-2 text-error-500" disabled={saving} onclick={removeEntry}>
-                {deleteArmed ? "Confirm delete" : "Delete entry"}
+              <button class="btn preset-tonal text-sm px-3 py-2 text-error-500 hover:bg-error-500/15 transition-colors" disabled={saving} onclick={removeEntry}>
+                Delete entry
               </button>
             {/if}
-            <button class="btn preset-tonal text-sm px-3 py-2 ml-auto" onclick={onClose}>Close</button>
+            <button class="btn preset-tonal text-sm px-3 py-2 ml-auto hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" onclick={onClose}>Close</button>
           </div>
+          {/if}
         </main>
       </div>
     {/if}
@@ -573,7 +760,8 @@
             <p><strong>Choose the closest supported device.</strong> Suggestions are ordered by name, memory family, capacity, and package similarity — not by compatibility confidence. “Exact name” only means the built-in database alias matches your text. Package, pin count, memory class, and capacity should match. The editor copies programming settings, pin routing, package flags, and other device attributes unchanged.</p>
             <p><strong>Test before relying on an entry.</strong> Start with the expected chip ID set to zero, perform a careful program/read test, then record the real chip ID. A zero chip ID prevents an unedited copy from passing an ID check against the wrong silicon.</p>
             <p><strong>Using an existing name creates an override.</strong> If a custom entry uses the same name or alias as a built-in device, the custom version takes precedence; the built-in device remains unchanged underneath. This is useful for correcting a built-in entry that has wrong parameters, such as a bad capacity or chip ID.</p>
-            <p>Overlay files live in the per-user data directory and are merged over whichever base database is active. Writes are atomic; malformed hand-edits are backed up before modification.</p>
+            <p>Your entries live in personal overlay files — custom-infoic.xml for devices, custom-logicic.xml for logic vectors — in the per-user data directory (the exact path is shown at the bottom of the entries list). They are merged over whichever built-in database is active, so database updates never overwrite them. Writes are atomic; malformed hand-edits are backed up before modification.</p>
+            <p><strong>Sharing entries.</strong> Tick entries in the list and use Export to write them to a file you can send to another user. Import validates the file before anything is written: entries that collide with your existing custom entries are refused, and entries that override a built-in device or reference an unknown source device are flagged for your confirmation.</p>
           </div>
         </div>
       </div>
@@ -632,6 +820,44 @@
   }
   .entry-row:hover:not(:disabled), .entry-row-active { background: rgba(59, 130, 246, 0.12); }
   .entry-row:disabled { opacity: 0.45; }
+  .entry-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .entry-item .entry-row { flex: 1; min-width: 0; }
+  .entry-check { flex-shrink: 0; accent-color: var(--color-primary-500, #3b82f6); }
+  .import-box {
+    display: flex;
+    flex-direction: column;
+    max-height: 380px;
+    overflow-y: auto;
+    border: 1px solid var(--modal-border-color);
+    border-radius: 5px;
+  }
+  .import-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 7px 9px;
+    border-bottom: 1px solid var(--modal-border-color);
+  }
+  .import-row:last-child { border-bottom: none; }
+  .import-row input { margin-top: 2px; accent-color: var(--color-primary-500, #3b82f6); }
+  .import-row-broken { opacity: 0.6; }
+  .import-badge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .import-badge-error { border: 1px solid rgba(153, 27, 27, 0.45); background: rgba(153, 27, 27, 0.1); color: #991b1b; }
+  .import-badge-warn { border: 1px solid var(--caution-border); background: var(--caution-bg); color: var(--caution-text); }
+  .import-error-text { color: #991b1b; opacity: 1; }
+  .import-warn-text { color: var(--caution-text); opacity: 0.95; }
+  :global(.dark) .import-badge-error { background: rgba(248, 113, 113, 0.15); border-color: rgba(248, 113, 113, 0.4); color: #f87171; }
+  :global(.dark) .import-error-text { color: #f87171; }
   .editor-main {
     min-height: 0;
     overflow-y: auto;
@@ -665,7 +891,7 @@
     padding: 1px 5px;
     border: 1px solid var(--modal-border-color);
     border-radius: 999px;
-    font-size: 9px;
+    font-size: 10px;
     opacity: 0.65;
     white-space: nowrap;
   }
