@@ -33,11 +33,11 @@ history live in `docs/` — see "Feature internals" at the bottom.
     record non-obvious fixes in `docs/KNOWN-BUGS.md` so the behavior isn't
     regressed later.
   - UI-visible change to a surface a committed screenshot shows? Retake
-    the affected PNG in `docs/screenshots/` in the same branch. Crop
-    terminal chrome from full-window TUI/CLI captures with
-    `scripts/crop-terminal-shot.ps1` (auto-detects the boundary). Mask the
-    serial in every capture (GUI: Settings → Privacy → Mask serial
-    number; CLI/TUI: `MINIPRO_SERIAL_OVERRIDE=<fake>`; canonical fake
+    the affected PNG in `docs/screenshots/` in the same branch, following
+    `docs/SCREENSHOTS.md` — the capture protocol (division of labor,
+    processing pipeline, per-shot scene recipes). Mask the serial in
+    every capture (GUI: Settings → Privacy → Mask serial number;
+    CLI/TUI: `MINIPRO_SERIAL_OVERRIDE=<fake>`; canonical fake
     `K7M4Q9X2T6V8P3R5W1Z0HABC`). Before committing any PNG, view it and
     confirm the displayed serial is not the real one — when a physical
     programmer is connected, read its serial first (unmasked) so the

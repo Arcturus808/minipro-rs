@@ -1304,8 +1304,15 @@ Nothing currently scheduled — see Backlog for candidate work.
 
 - [ ] **Agent-driven screenshot capture pipeline** — semi-automated
   refresh of `docs/screenshots/` PNGs, serving the RELEASE.md step-5
-  version sweep and the AGENTS.md per-change retake rule. Per-shot
-  reproduction recipes are maintained locally (not in-repo).
+  version sweep and the AGENTS.md per-change retake rule.
+  **Partially landed:** the "piloted" mode below is now formalized as
+  the capture protocol in `docs/SCREENSHOTS.md` — division of labor,
+  staging-dir pipeline, `scripts/process-screenshot.ps1` (chrome crop +
+  metadata scrub), and per-shot scene recipes kept in-repo (superseding
+  the earlier local-only assumption — nothing in them is sensitive, and
+  in-repo is where agents actually find them). Remaining backlog scope
+  is the automation upgrade path: preconditioning, settings seeding,
+  CDP/PTY driving, pixel-exact capture.
   - **Constraint:** simulation can't substitute —
     `MINIPRO_SIMULATE_PROGRAMMER` reports serial `SIM`/firmware `sim`
     and chip ops fail outright, so a real programmer + a seated chip is
