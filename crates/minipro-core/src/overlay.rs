@@ -1274,6 +1274,15 @@ pub fn donor_score(query: &str, candidate: &str) -> u32 {
     // Shared prefix length (vendor family naming) — capped contribution.
     let shared = q.chars().zip(c.chars()).take_while(|(a, b)| a == b).count() as u32;
     score += shared.min(6);
+    if shared >= 8 {
+        // Long shared leading prefixes are near-conclusive family evidence:
+        // capacity/revision variants of long vendor part numbers diverge
+        // only in the tail (MTFC8GACAAAM-4M vs -1M, SDIN4C2-8G vs -16G) —
+        // neither prefix-matches the other, and single-digit capacities
+        // are invisible to digit-runs. Short accidental sharing is common,
+        // 8+ characters essentially never are.
+        score += 16;
+    }
 
     score.min(100)
 }
@@ -2716,6 +2725,16 @@ mod write_path_tests {
         // Very short prefixes stay below the noise floor.
         assert!(donor_score("at", "ATTINY85V@DIP8") < 20);
         assert!(donor_score("a", "ATTINY85V@DIP8") < 20);
+    }
+
+    #[test]
+    fn donor_score_long_shared_prefix_capacity_variants() {
+        // eMMC-style long vendor names diverging only in the capacity tail.
+        assert!(donor_score("mtfc8gacaaam-4m", "MTFC8GACAAAM-1M__1Bit@BGA153") >= 20);
+        assert!(donor_score("sdin4c2-8g", "SDIN4C2-16G_1Bit@BGA169") >= 20);
+        // Exactly 8 shared chars triggers the bonus, 7 does not.
+        assert!(donor_score("abcdefgh1", "ABCDEFGH2") >= 20);
+        assert!(donor_score("abcdefg1", "ABCDEFG2") < 20);
     }
 
     #[test]
