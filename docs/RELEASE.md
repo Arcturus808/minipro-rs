@@ -199,7 +199,10 @@ release pipeline remains the authority on packaging.
      uncaptured). Refreshing existing shots does nothing for these;
      check the changelog for new screens and capture them.
    Conventions: same framing as the originals (GUI window 1602×950, TUI
-   terminal ~1064×576); **mask the serial in every shot** — GUI:
+   terminal ~1064×576); crop terminal chrome off TUI/CLI captures with
+   `scripts/crop-terminal-shot.ps1` (auto-detects the chrome boundary per
+   image — never hardcode pixel counts; its header documents the method
+   if it ever misfires); **mask the serial in every shot** — GUI:
    Settings → Privacy → Mask serial number + a fake value; TUI:
    `MINIPRO_SERIAL_OVERRIDE=<same fake>` (canonical:
    `K7M4Q9X2T6V8P3R5W1Z0HABC`, also the GUI's built-in default). Build
