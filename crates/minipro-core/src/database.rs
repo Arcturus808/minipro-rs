@@ -469,6 +469,38 @@ pub fn list_logic_ics_by_pin_count(
     Ok(items)
 }
 
+/// Collect distinct manufacturer group names from database XML — the
+/// `<manufacturer name="...">` tags that group `<ic>` entries. One scan of
+/// the infoic text covers every database section inside it. Used to suggest
+/// consistent group names in the custom-entry editor; dedupes
+/// case-insensitively and keeps first-seen casing.
+pub fn list_manufacturer_group_names(xml: &str) -> Result<Vec<String>> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e)) => {
+                if e.name().as_ref() == b"manufacturer" {
+                    if let Some(name) = get_attr_str(e, b"name") {
+                        if seen.insert(name.to_ascii_lowercase()) {
+                            names.push(name);
+                        }
+                    }
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(MiniproError::Xml(e.to_string())),
+            _ => {}
+        }
+        buf.clear();
+    }
+    Ok(names)
+}
+
 /// List device names compatible with a specific programmer model.
 ///
 /// Logic ICs (shared across all models) are always included.
@@ -2263,6 +2295,22 @@ mod tests {
         let matches =
             find_devices_by_chip_id(&paths, 0xdeadbeef, 8, ProgrammerModel::Tl866iiPlus).unwrap();
         assert_eq!(matches.len(), 0);
+    }
+
+    #[test]
+    fn test_list_manufacturer_group_names_dedupes_case_insensitively() {
+        let xml = r#"<infoic>
+  <database type="INFOIC2PLUS">
+    <manufacturer name="AMD"><ic name="A"/></manufacturer>
+    <manufacturer name="XMC"><ic name="B"/></manufacturer>
+  </database>
+  <database type="INFOICT76">
+    <manufacturer name="amd"><ic name="C"/></manufacturer>
+    <manufacturer name="STMicroelectronics"><ic name="D"/></manufacturer>
+  </database>
+</infoic>"#;
+        let names = list_manufacturer_group_names(xml).unwrap();
+        assert_eq!(names, vec!["AMD", "XMC", "STMicroelectronics"]);
     }
 
     #[test]

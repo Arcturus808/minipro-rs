@@ -74,6 +74,10 @@ export function listCustomEntries(): Promise<CustomEntriesResult> {
   return invoke("list_custom_chip_entries");
 }
 
+export function listManufacturerSuggestions(): Promise<string[]> {
+  return invoke("list_manufacturer_suggestions");
+}
+
 export function rankCustomDonors(query: string, limit = 12): Promise<CustomDonor[]> {
   return invoke("rank_custom_chip_donors", { query, limit });
 }
