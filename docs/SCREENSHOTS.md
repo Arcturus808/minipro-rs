@@ -93,6 +93,11 @@ work. If hardware is unavailable, defer the retake; never fake it.
    - the serial shown must be the canonical fake `K7M4Q9X2T6V8P3R5W1Z0HABC`
      wherever a serial is in frame (string-match against the real serial
      read in advance — it must NOT appear)
+   - no machine paths or usernames anywhere in frame — the publishing-hygiene
+     rule applies to pixels too. GUI surfaces that display file paths are
+     the hazard (the custom-chip editor shows its overlay path, though
+     home-abbreviated since v0.15.0 dev); a raw `C:\Users\<name>` or
+     `/home/<name>` in frame fails verification
    - cropping correct (chrome gone, no content eaten — remember the
      no-crop-on-GUI rule)
    - composition matches the recipe
