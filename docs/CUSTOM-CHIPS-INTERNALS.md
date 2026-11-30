@@ -90,6 +90,11 @@ Registered commands in `gui/src-tauri/src/lib.rs`:
 - `list_custom_chip_entries` — entries from both overlay files, overlay paths,
   malformed-file warnings, and donor/pin-map validation warnings for memory
   entries (logic-vector entries do not use the memory `pin_map` donor guard).
+  The overlay paths are display-only: `abbreviate_home_path` substitutes the
+  home prefix with `~` before they cross to the frontend, so editor captures
+  don't leak the machine username. The folder button beside the path calls
+  `open_custom_overlay_dir`, which resolves the directory in the backend —
+  the raw path never enters the JS layer.
 - `list_manufacturer_suggestions` — union of database `<manufacturer>` group
   names and overlay `<custom>` groups for the group field's `<datalist>`.
   Advisory only: the field stays free-text; suggestions exist so groups don't

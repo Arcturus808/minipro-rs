@@ -339,6 +339,40 @@ fn env_non_empty(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The user's home directory as a path prefix, env-var based for the same
+/// MSRV reason as `user_data_dir`.
+#[cfg(target_os = "windows")]
+fn home_dir_prefix() -> Option<PathBuf> {
+    env_non_empty("USERPROFILE")
+}
+
+/// The user's home directory as a path prefix, env-var based for the same
+/// MSRV reason as `user_data_dir`.
+#[cfg(not(target_os = "windows"))]
+fn home_dir_prefix() -> Option<PathBuf> {
+    env_non_empty("HOME")
+}
+
+/// Pure prefix substitution behind [`abbreviate_home_path`]. Returns `None`
+/// when `path` is not under `home`, so callers fall back to the full path.
+fn abbreviate_with_home(path: &std::path::Path, home: &std::path::Path) -> Option<String> {
+    let rest = path.strip_prefix(home).ok()?;
+    if rest.as_os_str().is_empty() {
+        return Some("~".to_string());
+    }
+    Some(format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()))
+}
+
+/// Display form of `path` with the home-directory prefix replaced by `~`.
+/// Paths outside the home directory render unchanged. Intended for UI
+/// surfaces: the username segment of a home path carries no information to
+/// the user, and the abbreviated form is safe to capture in screenshots.
+pub fn abbreviate_home_path(path: &std::path::Path) -> String {
+    home_dir_prefix()
+        .and_then(|home| abbreviate_with_home(path, &home))
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 /// Per-user data directory for this platform, or `None` when the relevant
 /// env vars are unset (minimal environments like systemd units or cron).
 ///
@@ -2311,6 +2345,42 @@ mod tests {
 </infoic>"#;
         let names = list_manufacturer_group_names(xml).unwrap();
         assert_eq!(names, vec!["AMD", "XMC", "STMicroelectronics"]);
+    }
+
+    #[test]
+    fn test_abbreviate_with_home_substitutes_prefix() {
+        let home = std::path::Path::new(if cfg!(windows) {
+            "C:\\Users\\someone"
+        } else {
+            "/home/someone"
+        });
+        let sep = std::path::MAIN_SEPARATOR;
+        let nested = home
+            .join("appdata")
+            .join("minipro-rs")
+            .join("custom-infoic.xml");
+        assert_eq!(
+            abbreviate_with_home(&nested, home),
+            Some(format!(
+                "~{sep}appdata{sep}minipro-rs{sep}custom-infoic.xml"
+            ))
+        );
+        // Exact home path abbreviates to bare tilde.
+        assert_eq!(abbreviate_with_home(home, home), Some("~".to_string()));
+        // Paths outside home yield no substitution.
+        let outside = if cfg!(windows) {
+            std::path::Path::new("D:\\data\\custom-infoic.xml")
+        } else {
+            std::path::Path::new("/opt/data/custom-infoic.xml")
+        };
+        assert_eq!(abbreviate_with_home(outside, home), None);
+        // A path merely sharing a string prefix is not under home.
+        let sibling = if cfg!(windows) {
+            std::path::Path::new("C:\\Users\\someone-else\\x")
+        } else {
+            std::path::Path::new("/home/someone-else/x")
+        };
+        assert_eq!(abbreviate_with_home(sibling, home), None);
     }
 
     #[test]

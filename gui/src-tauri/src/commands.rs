@@ -1890,6 +1890,20 @@ pub fn open_download_dir(dir: Option<String>) -> Result<(), String> {
     open_dir_in_manager(&dir)
 }
 
+/// Open the directory holding the custom-chip overlay files. Takes no path
+/// argument: the raw overlay paths never leave the backend, so the editor
+/// can display their home-abbreviated forms without screenshot leakage.
+/// Creates the directory when missing so the button works before the first
+/// entry is saved.
+#[tauri::command]
+pub fn open_custom_overlay_dir() -> Result<(), String> {
+    let dir =
+        minipro_core::user_data_dir().ok_or("Could not determine the per-user data directory")?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create {}: {}", dir.display(), e))?;
+    open_dir_in_manager(&dir)
+}
+
 /// Check whether a file exists at the given path.
 #[tauri::command]
 pub fn file_exists(path: String) -> Result<bool, String> {
@@ -3713,7 +3727,7 @@ pub async fn list_custom_chip_entries(
                 ));
                 continue;
             };
-            let path_display = path.display().to_string();
+            let path_display = minipro_core::database::abbreviate_home_path(&path);
             if is_logic {
                 logicic_path = Some(path_display);
             } else {

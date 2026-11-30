@@ -78,6 +78,10 @@ export function listManufacturerSuggestions(): Promise<string[]> {
   return invoke("list_manufacturer_suggestions");
 }
 
+export function openCustomOverlayDir(): Promise<void> {
+  return invoke("open_custom_overlay_dir");
+}
+
 export function rankCustomDonors(query: string, limit = 12): Promise<CustomDonor[]> {
   return invoke("rank_custom_chip_donors", { query, limit });
 }
