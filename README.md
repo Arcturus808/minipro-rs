@@ -521,7 +521,7 @@ Custom chip entries are for **variants of chips the programmer already knows how
 The GUI editor is the recommended path. Open it from any of these places:
 
 - the **+ Custom** button in the device panel;
-- the empty-search prompt — search for the unknown part, then choose **Try adding '<part>' as a custom entry**;
+- the empty-search prompt — search for the unknown part, then choose **Try adding '`<part>`' as a custom entry**;
 - the chip-ID mismatch prompt when the inserted device has no database match;
 - the **Edit** link on a selected user-defined entry.
 
