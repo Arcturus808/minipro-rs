@@ -518,14 +518,11 @@ The selected directory persists across restarts. If the directory is later moved
 
 Custom chip entries are for **variants of chips the programmer already knows how to talk to** — second-source parts, new markings, or small geometry deviations. They cannot add support for an arbitrary chip family: the programming algorithm and pin routing live in the programmer firmware or FPGA bitstream. The database entry only supplies parameters to an algorithm that must already exist.
 
-The GUI editor is the recommended path. Open it from any of these places:
+The GUI editor is the recommended path.
 
-- the **+ Custom** button in the device panel;
-- the empty-search prompt — search for the unknown part, then choose **Try adding '`<part>`' as a custom entry**;
-- the chip-ID mismatch prompt when the inserted device has no database match;
-- the **Edit** link on a selected user-defined entry.
+**Opening the editor:** in the main window, from the **+ Custom** button in the device panel, the **Try adding … as a custom entry** button that appears in device-search results when a search finds no match, the chip-ID mismatch prompt, or the **Edit** link in the selected-device card of a user-defined entry.
 
-The editor copies settings from an existing supported device. Choose the closest device — package, pin count, memory type, and capacity should match — then edit only identity fields and documented deviations. Programming settings, pin routing, package flags, and unknown attributes are copied unchanged. The suggestion list ranks devices by name and structural similarity; if no plausible device exists, that usually means the programmer firmware does not support that chip class.
+**Using the editor:** it copies settings from an existing supported device. Choose the closest device — package, pin count, memory type, and capacity should match — then edit only identity fields and documented deviations. Programming settings, pin routing, package flags, and unknown attributes are copied unchanged. The suggestion list ranks devices by name and structural similarity; if no plausible device exists, that usually means the programmer firmware does not support that chip class.
 
 A careful test-first workflow is essential:
 
