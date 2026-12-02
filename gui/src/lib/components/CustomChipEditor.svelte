@@ -568,6 +568,7 @@
           {/if}
           {#if overlayPath}
             <div class="mt-auto pt-3 text-[11px] opacity-60 flex items-center gap-1.5">
+              <span class="shrink-0">Overlay file:</span>
               <span class="break-all flex-1">{overlayPath}</span>
               <button
                 class="shrink-0 opacity-70 hover:opacity-100 transition-opacity"
