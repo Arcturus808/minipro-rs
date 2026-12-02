@@ -225,11 +225,12 @@ GUI ICSP connector wiring diagram crop, light theme, region capture. Pure
 reference UI — select `ATMEGA328P` (the wiring labels are per-device) and
 open the ICSP section. No chip seating or operations involved.
 
-### `custom_chip_entries.png` (1121×780)
+### `custom_chip_entries.png` (1120×780)
 
 GUI Custom Chip Entries editor modal, light theme, region capture of the
-full modal including the footer — the home-abbreviated overlay path
-(`~\...`) and folder button are safe to publish by design. Scene:
+full modal including the footer — the labeled (`Overlay file:`),
+home-abbreviated overlay path (`~\...`) and folder button are safe to
+publish by design. Scene:
 `M27C128A@DIP28` cloned from donor `AM27C128@DIP28` (the XGecu-manual
 second-source example), manufacturer corrected to `SGS-THOMSON`, expected
 chip ID `0x200A` (renders normalized as `0x0000200a`), both INFOIC2PLUS
