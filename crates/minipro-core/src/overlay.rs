@@ -1594,8 +1594,8 @@ pub fn rank_logic_donors(base: &str, query: &str, limit: usize) -> Vec<RankedDon
                 continue;
             }
             let key = alias.to_ascii_lowercase();
-            if !indices.contains_key(&key) {
-                indices.insert(key, rows.len());
+            if let std::collections::hash_map::Entry::Vacant(slot) = indices.entry(key) {
+                slot.insert(rows.len());
                 rows.push(RankedDonor {
                     name: alias.clone(),
                     manufacturer: row.group.clone(),
