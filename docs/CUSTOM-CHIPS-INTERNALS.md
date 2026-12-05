@@ -112,6 +112,35 @@ entries do this legitimately — pins driven as stimulus in some rows and
 measured in others — because every vector row applies fresh pin directions;
 there is no static per-pin input/output type to be consistent with.
 
+## Logic write plans (M7)
+
+`prepare_create_logic` / `prepare_clone_logic` / `prepare_update_logic` in
+`overlay.rs` mirror the memory write-plan trio but are shaped by the field
+evidence that scratch creation is the primary logic workflow:
+
+- **Create** needs no donor at all — the span is built from scratch via
+  `build_logic_span`, with `type="5"` hardcoded (uniform across all 261
+  vendor entries), zero-padded vector ids matching vendor formatting, and
+  lowercase symbols/voltages normalized (`5v` → `5V`). Pin count is
+  sanity-bounded to 4–64 (vendor corpus spans 8–40).
+- **Clone** copies the donor span verbatim — vectors included — changing
+  only identity attributes and adding `x-donor` provenance. It exists for
+  the variant-relaxation workflow (clone a strict test, mask
+  implementation-specific outputs with `X` for second-source silicon).
+- **Update** rebuilds the span wholesale — per-cell vector editing is
+  purely a UI concern, the backend replaces vectors atomically — and
+  carries `x-donor` forward automatically. Note semantics match memory
+  updates: `None` untouched, `Some("")` clears (the empty string is
+  exempt from text-field validation precisely because it is the clear
+  signal).
+- **Delete** needs nothing new: `prepare_delete` is already kind-agnostic
+  span removal, and the command layer picks which overlay file it applies
+  to.
+
+Vendor corpus shape worth knowing: combinational tests are SHORT — the
+`7400` test is 4 rows (one per input combination, all gates in parallel).
+Only sequential clocked tests run long.
+
 ## Tauri command surface (M2)
 
 Registered commands in `gui/src-tauri/src/lib.rs`:
