@@ -141,6 +141,32 @@ Vendor corpus shape worth knowing: combinational tests are SHORT — the
 `7400` test is 4 rows (one per input combination, all gates in parallel).
 Only sequential clocked tests run long.
 
+## Logic donor scoring (M7)
+
+`logic_donor_score` / `rank_logic_donors` are deliberately SEPARATE from
+the memory scorer — empirical evaluation showed the memory heuristics
+misfire on logic names: `74HC00` could not find its correct donor `7400`
+at all (score ~2, below the noise floor) while wrong-function parts like
+`74LS54` scored 32. Logic naming structure differs fundamentally: the
+function number is a SUFFIX after silicon-family letters (`74`+`LS`+`00`),
+so digit-run containment never fires across family insertion.
+
+The logic scorer parses names as series/family/function via
+`split_logic_name` — series prefixes are two digits (`74`, `40`, `82`),
+which familyless names require (`7400` must parse as 74//00). Scoring:
+same series + same function = 55 regardless of family letters (pinout and
+truth table are identical across silicon families — exactly what
+clone-and-relax handles), +20 more when family letters also agree, exact
+string match = 100, function-prefix relationships (`7416`/`74161`) = 22,
+everything else capped near the noise floor. Unstructured names
+(optocouplers, PLAs) cannot function-match — correct, since cross-family
+donor matching is meaningless for them, and unknown parts like `82S100`
+honestly return no donors rather than misleading junk.
+
+Results self-tag: `RankedDonor.sections` carries `LOGIC` membership, so
+the merged unified picker needs no schema change to discriminate memory
+from logic donors.
+
 ## Tauri command surface (M2)
 
 Registered commands in `gui/src-tauri/src/lib.rs`:

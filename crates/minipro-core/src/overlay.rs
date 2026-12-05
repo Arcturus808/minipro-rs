@@ -1499,6 +1499,125 @@ fn scan_base_rows(base: &str) -> Vec<BaseIcRow> {
     out
 }
 
+/// Parse a logic part name into (series digits, family letters, function
+/// digits). 74-series names interleave silicon-family letters between the
+/// series prefix and the function number — `74LS00` is 74/LS/00, `7400`
+/// is 74//00 — and 4000-series names are pure digits (`4001` = 40//01).
+/// Unstructured names (optocouplers like `PC827`) yield empty series and
+/// cannot function-match, which is correct: cross-family donor matching is
+/// meaningless for them.
+fn split_logic_name(name: &str) -> (&str, &str, &str) {
+    let base = name.split('@').next().unwrap_or(name);
+    // Series prefixes are two digits across the logic naming families this
+    // corpus contains (74/54xx, 40/45xx, 82Sxx). Consuming every leading
+    // digit would swallow the function number of familyless names — 7400
+    // must parse as 74//00, not series 7400 with no function at all.
+    let series_len = base
+        .chars()
+        .take(2)
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    let rest = &base[series_len..];
+    let family_len = rest.chars().take_while(|c| c.is_ascii_alphabetic()).count();
+    let family = &rest[..family_len];
+    let func_part = &rest[family_len..];
+    let func_len = func_part.chars().take_while(|c| c.is_ascii_digit()).count();
+    (&base[..series_len], family, &func_part[..func_len])
+}
+
+/// Score a logic donor candidate against a query. The dominant signal is
+/// the FUNCTION number: a `7400` test is the correct donor for `74HC00`
+/// or `74LS00` because the pinout and truth table are identical across
+/// silicon families — family letters only change edge behavior, which is
+/// precisely what the clone-and-relax workflow exists for. Memory-centric
+/// heuristics actively misfire here (digit-run containment can never fire
+/// across inserted family letters), which is why logic needs its own
+/// scorer rather than a shared one.
+pub fn logic_donor_score(query: &str, candidate: &str) -> u32 {
+    let q = query.to_ascii_uppercase();
+    let c = candidate.to_ascii_uppercase();
+    if q.is_empty() || c.is_empty() {
+        return 0;
+    }
+    if c == q {
+        return 100;
+    }
+    let (qs, qf, qfunc) = split_logic_name(&q);
+    let (cs, cf, cfunc) = split_logic_name(&c);
+    let mut score = 0u32;
+
+    if !qs.is_empty() && qs == cs && !qfunc.is_empty() && qfunc == cfunc {
+        // Same series, same function — the correct donor regardless of
+        // silicon family. Exact family agreement is better still, and a
+        // familyless query or candidate (plain `7400`) is neutral: the
+        // family is simply unspecified, not evidence against.
+        score += 55;
+        if qf == cf {
+            score += 20;
+        }
+    } else if !qs.is_empty()
+        && qs == cs
+        && !qfunc.is_empty()
+        && !cfunc.is_empty()
+        && (qfunc.starts_with(cfunc) || cfunc.starts_with(qfunc))
+    {
+        // Function-number prefix relationship (`7416` vs `74161`) — related
+        // parts, sometimes pin-compatible subsets, worth surfacing weakly.
+        score += 22;
+    } else {
+        // No structural relationship. Shared leading characters still carry
+        // a little information (same broad series neighborhood) but cap low
+        // so junk hits stay near or below the noise floor.
+        let shared = q.chars().zip(c.chars()).take_while(|(a, b)| a == b).count() as u32;
+        score += shared.min(4) * 3;
+    }
+
+    score.min(100)
+}
+
+/// Rank donor candidates from the base `logicic` text, grouped by alias.
+/// Logic has exactly one database section, so the multi-section grouping
+/// of [`rank_base_donors`] collapses to a flat scan; the [`RankedDonor`]
+/// shape is reused so the unified picker can merge both lists, with the
+/// `LOGIC` section membership itself serving as the memory/logic type tag.
+pub fn rank_logic_donors(base: &str, query: &str, limit: usize) -> Vec<RankedDonor> {
+    let mut rows: Vec<RankedDonor> = Vec::new();
+    let mut indices: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for row in scan_base_rows(base) {
+        if !row.section.eq_ignore_ascii_case("LOGIC") {
+            continue;
+        }
+        for alias in &row.names {
+            let score = logic_donor_score(query, alias);
+            if score < 20 {
+                continue;
+            }
+            let key = alias.to_ascii_lowercase();
+            if !indices.contains_key(&key) {
+                indices.insert(key, rows.len());
+                rows.push(RankedDonor {
+                    name: alias.clone(),
+                    manufacturer: row.group.clone(),
+                    score,
+                    sections: vec![row.info.clone()],
+                });
+            }
+        }
+    }
+
+    rows.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.name.len().cmp(&b.name.len()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    if limit > 0 {
+        rows.truncate(limit);
+    }
+    rows
+}
+
 /// Rank donor candidates from the base `infoic` text, grouped by alias.
 ///
 /// This is the backend form of the editor's donor picker: scoring uses the
@@ -4107,5 +4226,83 @@ mod sharing_tests {
         let plan = prepare_create_logic(&base, skeleton(true), &nand_spec()).unwrap();
         let err = prepare_create_logic(&base, &plan.text, &nand_spec()).unwrap_err();
         assert!(err.contains("ZZT74LS00"), "{err}");
+    }
+
+    #[test]
+    fn logic_scorer_function_match_beats_family_mismatch_noise() {
+        // The core evidence-driven case: 7400 is the correct donor for
+        // 74HC00 even though the memory scorer cannot see it.
+        assert!(logic_donor_score("74HC00", "7400") >= 55);
+        assert!(logic_donor_score("74LS00", "7400") >= 55);
+        // Exact matches top out.
+        assert_eq!(logic_donor_score("7400", "7400"), 100);
+        // Wrong function in the same series must stay weak — this is the
+        // failure mode the memory scorer exhibited (74HC00 → 74LS54).
+        assert!(logic_donor_score("74HC00", "74LS54") < 20);
+        assert!(logic_donor_score("74LS00", "74LS54") < 20);
+        // Unstructured names cannot function-match across families.
+        assert!(logic_donor_score("82S100", "82C55A-5(OKI)") < 20);
+    }
+
+    #[test]
+    fn logic_scorer_family_agreement_outranks_family_mismatch() {
+        let exact_family = logic_donor_score("74LS00", "74LS00");
+        let plain = logic_donor_score("74LS00", "7400");
+        assert!(exact_family > plain, "{exact_family} vs {plain}");
+    }
+
+    #[test]
+    fn logic_scorer_4000_series_matches_exact_function() {
+        assert!(logic_donor_score("4001", "4001") >= 55);
+        assert!(logic_donor_score("4001", "4002") < 20);
+        assert!(logic_donor_score("40161", "40161") >= 55);
+    }
+
+    #[test]
+    fn rank_logic_donors_finds_correct_donors_in_real_corpus() {
+        use std::io::Read as _;
+        let gz = include_bytes!("../embedded/logicic.xml.gz");
+        let mut base = String::new();
+        flate2::read::GzDecoder::new(&gz[..])
+            .read_to_string(&mut base)
+            .unwrap();
+
+        // 74HC00 must rank 7400-family entries — the case the memory
+        // scorer failed outright.
+        let hits = rank_logic_donors(&base, "74HC00", 10);
+        assert!(!hits.is_empty(), "no donors found for 74HC00");
+        let top = &hits[0];
+        assert!(
+            top.name.contains("7400"),
+            "top hit for 74HC00 should be the 7400 group, got {}",
+            top.name
+        );
+        assert!(
+            hits.iter().all(|h| !h.name.contains("54")),
+            "wrong-function 74xx54 parts must not appear: {:?}",
+            hits.iter().map(|h| &h.name).collect::<Vec<_>>()
+        );
+
+        // Exact-name queries surface the entry itself.
+        let hits = rank_logic_donors(&base, "74161", 10);
+        assert_eq!(hits[0].name, "74161");
+
+        // Results self-tag through their section membership.
+        assert!(
+            hits[0]
+                .sections
+                .iter()
+                .any(|s| s.section.eq_ignore_ascii_case("LOGIC")),
+            "sections must carry LOGIC membership as the type tag"
+        );
+
+        // Unknown parts find nothing rather than misleading junk — the
+        // 82S100 PLA has no donor, and honesty beats noise.
+        let hits = rank_logic_donors(&base, "82S100", 10);
+        assert!(
+            hits.is_empty(),
+            "82S100 should find no donors, got {:?}",
+            hits.iter().map(|h| &h.name).collect::<Vec<_>>()
+        );
     }
 }
