@@ -481,7 +481,47 @@ fn custom_infoic_overlay_path() -> Result<PathBuf, String> {
         })
 }
 
+/// Input for creating or updating a custom logic entry. `vectors` are
+/// rows as space-separated symbol strings (`"0 0 H L …"`) — the wire
+/// format M8's grid editor will produce; the backend parses and validates.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct LogicEntryInput {
+    pub group: String,
+    pub name: String,
+    pub voltage: String,
+    pub pins: usize,
+    pub note: Option<String>,
+    pub vectors: Vec<String>,
+}
+
+/// Input for cloning a logic database entry (variant-relaxation workflow).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct LogicCloneInput {
+    pub donor_name: String,
+    pub group: String,
+    pub name: String,
+    pub note: Option<String>,
+}
+
+fn parse_vector_input(rows: &[String]) -> Vec<Vec<char>> {
+    rows.iter()
+        .map(|row| row.split_whitespace().flat_map(|tok| tok.chars()).collect())
+        .collect()
+}
+
+fn logic_entry_spec(input: LogicEntryInput) -> minipro_core::overlay::LogicEntrySpec {
+    minipro_core::overlay::LogicEntrySpec {
+        group: input.group,
+        name: input.name,
+        voltage: input.voltage,
+        pins: input.pins,
+        note: input.note,
+        vectors: parse_vector_input(&input.vectors),
+    }
+}
+
 /// Overlay path for either database kind (`infoic` or `logicic`).
+
 fn custom_overlay_path_for(database: &str) -> Result<(PathBuf, bool), String> {
     let (filename, is_logic) = match database {
         "infoic" => (minipro_core::overlay::CUSTOM_INFOIC_FILENAME, false),
@@ -505,6 +545,28 @@ fn load_infoic_base_text(db: &DatabasePaths) -> Result<String, String> {
         .base_source()
         .load()
         .map_err(|e| format!("failed to load base infoic database: {e}"))
+}
+
+fn load_logicic_base_text(db: &DatabasePaths) -> Result<String, String> {
+    db.logicic
+        .base_source()
+        .load()
+        .map_err(|e| format!("failed to load base logicic database: {e}"))
+}
+
+fn read_custom_logicic_overlay() -> Result<(PathBuf, String), String> {
+    let (path, _) = custom_overlay_path_for("logicic")?;
+    let text = minipro_core::overlay::read_overlay_or_skeleton(&path, true)
+        .map_err(|e| format!("failed to read {}: {}", path.display(), e))?;
+    Ok((path, text))
+}
+
+fn read_custom_overlay_for(database: &str) -> Result<(PathBuf, String), String> {
+    match database {
+        "infoic" => read_custom_infoic_overlay(),
+        "logicic" => read_custom_logicic_overlay(),
+        other => Err(format!("unknown overlay database kind '{other}'")),
+    }
 }
 
 fn persist_overlay_plan(
@@ -3982,10 +4044,194 @@ pub async fn update_custom_chip_entry(
     Ok(custom_write_result(plan, &path, backup))
 }
 
-/// Delete every section entry belonging to a logical custom `infoic` device.
+/// Rank logic donor candidates for the custom-entry donor picker.
+/// Results self-tag through their `LOGIC` section membership.
+#[tauri::command]
+pub async fn rank_logic_chip_donors(
+    query: String,
+    limit: Option<usize>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<CustomDonorDto>, String> {
+    let query = query.trim().to_string();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = limit.unwrap_or(25);
+    let db = get_db_paths(&state)?;
+    tokio::task::spawn_blocking(move || {
+        let base = load_logicic_base_text(&db)?;
+        Ok(
+            minipro_core::overlay::rank_logic_donors(&base, &query, limit)
+                .into_iter()
+                .map(|donor| CustomDonorDto {
+                    name: donor.name,
+                    manufacturer: donor.manufacturer,
+                    score: donor.score,
+                    sections: donor
+                        .sections
+                        .into_iter()
+                        .map(CustomDonorSectionDto::from)
+                        .collect(),
+                })
+                .collect(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))?
+}
+
+/// Unified donor lookup across both databases — memory and logic results
+/// merged and sorted by score, self-tagging through section membership.
+/// This is the backend for a donor picker that does not know upfront
+/// which kind of entry the user is creating.
+#[tauri::command]
+pub async fn rank_unified_donors(
+    query: String,
+    limit: Option<usize>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<CustomDonorDto>, String> {
+    let query = query.trim().to_string();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = limit.unwrap_or(25);
+    let db = get_db_paths(&state)?;
+    tokio::task::spawn_blocking(move || {
+        let infoic = load_infoic_base_text(&db)?;
+        let logicic = load_logicic_base_text(&db)?;
+        let mut donors: Vec<CustomDonorDto> = minipro_core::overlay::rank_base_donors(
+            &infoic, &query, 0, // unbounded — the merged list is truncated after re-sorting
+        )
+        .into_iter()
+        .chain(minipro_core::overlay::rank_logic_donors(&logicic, &query, 0).into_iter())
+        .map(|donor| CustomDonorDto {
+            name: donor.name,
+            manufacturer: donor.manufacturer,
+            score: donor.score,
+            sections: donor
+                .sections
+                .into_iter()
+                .map(CustomDonorSectionDto::from)
+                .collect(),
+        })
+        .collect();
+        donors.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| a.name.len().cmp(&b.name.len()))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        donors.truncate(limit);
+        Ok(donors)
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))?
+}
+
+/// Create a custom logic entry from scratch — the primary logic workflow,
+/// since retro-repair targets typically have no donor in any database.
+#[tauri::command]
+pub async fn create_logic_chip_entry(
+    input: LogicEntryInput,
+    state: State<'_, Arc<AppState>>,
+) -> Result<CustomChipWriteResultDto, String> {
+    let db = get_db_paths(&state)?;
+    let state_after = (*state).clone();
+    let state_write = state_after.clone();
+    let (plan, path, backup) = tokio::task::spawn_blocking(move || {
+        let _overlay_guard = state_write
+            .custom_overlay_lock
+            .lock()
+            .map_err(|e| e.to_string())?;
+        let base = load_logicic_base_text(&db)?;
+        let (path, overlay) = read_custom_logicic_overlay()?;
+        let spec = logic_entry_spec(input);
+        let plan = minipro_core::overlay::prepare_create_logic(&base, &overlay, &spec)?;
+        let backup = persist_overlay_plan(&path, &overlay, &plan.text)?;
+        Ok::<_, String>((plan, path, backup))
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))??;
+
+    state_after.load_device_names().map_err(|e| e.to_string())?;
+    state_after.set_device(None).map_err(|e| e.to_string())?;
+    Ok(custom_write_result(plan, &path, backup))
+}
+
+/// Clone a logic database entry — vectors copy verbatim, for the
+/// variant-relaxation workflow (mask implementation-specific outputs
+/// with `X` for second-source silicon).
+#[tauri::command]
+pub async fn clone_logic_chip_entry(
+    input: LogicCloneInput,
+    state: State<'_, Arc<AppState>>,
+) -> Result<CustomChipWriteResultDto, String> {
+    let db = get_db_paths(&state)?;
+    let state_after = (*state).clone();
+    let state_write = state_after.clone();
+    let (plan, path, backup) = tokio::task::spawn_blocking(move || {
+        let _overlay_guard = state_write
+            .custom_overlay_lock
+            .lock()
+            .map_err(|e| e.to_string())?;
+        let base = load_logicic_base_text(&db)?;
+        let (path, overlay) = read_custom_logicic_overlay()?;
+        let spec = minipro_core::overlay::LogicCloneSpec {
+            donor: input.donor_name,
+            group: input.group,
+            name: input.name,
+            note: input.note,
+        };
+        let plan = minipro_core::overlay::prepare_clone_logic(&base, &overlay, &spec)?;
+        let backup = persist_overlay_plan(&path, &overlay, &plan.text)?;
+        Ok::<_, String>((plan, path, backup))
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))??;
+
+    state_after.load_device_names().map_err(|e| e.to_string())?;
+    state_after.set_device(None).map_err(|e| e.to_string())?;
+    Ok(custom_write_result(plan, &path, backup))
+}
+
+/// Update an existing custom logic entry — vectors replace wholesale.
+#[tauri::command]
+pub async fn update_logic_chip_entry(
+    originalName: String,
+    input: LogicEntryInput,
+    state: State<'_, Arc<AppState>>,
+) -> Result<CustomChipWriteResultDto, String> {
+    let db = get_db_paths(&state)?;
+    let state_after = (*state).clone();
+    let state_write = state_after.clone();
+    let (plan, path, backup) = tokio::task::spawn_blocking(move || {
+        let _overlay_guard = state_write
+            .custom_overlay_lock
+            .lock()
+            .map_err(|e| e.to_string())?;
+        let base = load_logicic_base_text(&db)?;
+        let (path, overlay) = read_custom_logicic_overlay()?;
+        let spec = logic_entry_spec(input);
+        let plan =
+            minipro_core::overlay::prepare_update_logic(&base, &overlay, &originalName, &spec)?;
+        let backup = persist_overlay_plan(&path, &overlay, &plan.text)?;
+        Ok::<_, String>((plan, path, backup))
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))??;
+
+    state_after.load_device_names().map_err(|e| e.to_string())?;
+    state_after.set_device(None).map_err(|e| e.to_string())?;
+    Ok(custom_write_result(plan, &path, backup))
+}
+
+/// Delete every entry belonging to a logical custom device. `database`
+/// selects the overlay file (`infoic` or `logicic`); omitted means
+/// `infoic`, preserving the original memory-only call shape.
 #[tauri::command]
 pub async fn delete_custom_chip_entry(
     name: String,
+    database: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<CustomChipWriteResultDto, String> {
     let state_after = (*state).clone();
@@ -3995,7 +4241,7 @@ pub async fn delete_custom_chip_entry(
             .custom_overlay_lock
             .lock()
             .map_err(|e| e.to_string())?;
-        let (path, overlay) = read_custom_infoic_overlay()?;
+        let (path, overlay) = read_custom_overlay_for(database.as_deref().unwrap_or("infoic"))?;
         let plan = minipro_core::overlay::prepare_delete(&overlay, &name)?;
         let backup = persist_overlay_plan(&path, &overlay, &plan.text)?;
         Ok::<_, String>((plan, path, backup))
