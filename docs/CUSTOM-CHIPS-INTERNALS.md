@@ -167,6 +167,16 @@ Results self-tag: `RankedDonor.sections` carries `LOGIC` membership, so
 the merged unified picker needs no schema change to discriminate memory
 from logic donors.
 
+Logic write plans reached the GUI command surface in M7 (no UI yet — M8
+consumes them): `create_logic_chip_entry`, `clone_logic_chip_entry`,
+`update_logic_chip_entry`, `rank_logic_chip_donors`, and
+`rank_unified_donors` (merged memory+logic list, self-tagging through
+section membership). Vectors cross IPC as rows of space-separated symbol
+strings — the format the grid editor will naturally produce.
+`delete_custom_chip_entry` gained an optional `database` parameter
+(`infoic`/`logicic`); omitted means `infoic`, so existing memory-only call
+sites are unchanged.
+
 ## Tauri command surface (M2)
 
 Registered commands in `gui/src-tauri/src/lib.rs`:
