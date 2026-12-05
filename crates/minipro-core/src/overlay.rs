@@ -2504,6 +2504,274 @@ pub fn validate_logic_vectors(pins: usize, rows: &[Vec<char>]) -> LogicVectorRep
     report
 }
 
+/// User-provided fields for creating or replacing a custom logic entry.
+/// `vectors` are rows of symbols (`0 1 L H C X Z G V`); lowercase is
+/// accepted and normalized. Unlike memory entries there is no donor —
+/// scratch creation is the primary logic workflow because retro-repair
+/// targets (PLAs, undocumented parts) have no donor in any database.
+#[derive(Debug, Clone)]
+pub struct LogicEntrySpec {
+    pub group: String,
+    pub name: String,
+    pub voltage: String,
+    pub pins: usize,
+    pub note: Option<String>,
+    pub vectors: Vec<Vec<char>>,
+}
+
+/// User-provided fields for cloning an existing logic database entry.
+/// The vector table copies verbatim — cloning exists for the
+/// variant-relaxation workflow (clone a strict test, mask
+/// implementation-specific outputs with `X` for second-source silicon).
+#[derive(Debug, Clone)]
+pub struct LogicCloneSpec {
+    pub donor: String,
+    pub group: String,
+    pub name: String,
+    pub note: Option<String>,
+}
+
+fn normalize_logic_symbols(rows: &[Vec<char>]) -> Vec<Vec<char>> {
+    rows.iter()
+        .map(|row| row.iter().map(|c| c.to_ascii_uppercase()).collect())
+        .collect()
+}
+
+fn normalize_logic_voltage(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let Some(num) = trimmed
+        .strip_suffix('V')
+        .or_else(|| trimmed.strip_suffix('v'))
+    else {
+        return Err("voltage must be a number followed by 'V' — for example '5V' or '3.3V'".into());
+    };
+    let valid = !num.is_empty()
+        && num.matches('.').count() <= 1
+        && num
+            .split('.')
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
+    if !valid {
+        return Err(format!(
+            "voltage '{trimmed}' must be a number followed by 'V' — for example '5V' or '3.3V'"
+        ));
+    }
+    Ok(format!("{num}V"))
+}
+
+/// Normalized and validated pieces of a [`LogicEntrySpec`], factored out
+/// so create and update share one validation path.
+struct ValidatedLogicSpec {
+    aliases: Vec<String>,
+    voltage: String,
+    rows: Vec<Vec<char>>,
+    warnings: Vec<String>,
+}
+
+/// Shared validation for create/update: identity fields, voltage format,
+/// pin-count sanity bounds (vendor corpus spans 8–40; 4–64 is generous),
+/// then vector validation.
+fn validate_logic_spec(spec: &LogicEntrySpec) -> Result<ValidatedLogicSpec, String> {
+    validate_text_field("device name", &spec.name)?;
+    validate_text_field("manufacturer/group", &spec.group)?;
+    if let Some(note) = spec.note.as_deref().filter(|n| !n.trim().is_empty()) {
+        validate_text_field("note", note)?;
+    }
+    let aliases = split_aliases(&spec.name)?;
+    let voltage = normalize_logic_voltage(&spec.voltage)?;
+    if !(4..=64).contains(&spec.pins) {
+        return Err(format!(
+            "pin count {} is outside the supported range 4–64",
+            spec.pins
+        ));
+    }
+    let rows = normalize_logic_symbols(&spec.vectors);
+    let report = validate_logic_vectors(spec.pins, &rows);
+    if !report.errors.is_empty() {
+        return Err(report.errors.join("; "));
+    }
+    Ok(ValidatedLogicSpec {
+        aliases,
+        voltage,
+        rows,
+        warnings: report.warnings,
+    })
+}
+
+/// Build a logic `<ic>` span from scratch. `type="5"` is a structural
+/// constant — uniform across all 261 vendor entries — and vector ids are
+/// zero-padded row indices matching vendor formatting. Attribute values
+/// are XML-escaped by `build_span`.
+fn build_logic_span(
+    name: &str,
+    voltage: &str,
+    pins: usize,
+    note: Option<&str>,
+    donor: Option<&str>,
+    rows: &[Vec<char>],
+) -> String {
+    let mut attrs = vec![
+        ("name".to_string(), name.to_string()),
+        ("type".to_string(), "5".to_string()),
+        ("voltage".to_string(), voltage.to_string()),
+        ("pins".to_string(), pins.to_string()),
+    ];
+    if let Some(note) = note.map(str::trim).filter(|n| !n.is_empty()) {
+        attrs.push(("note".to_string(), note.to_string()));
+    }
+    if let Some(donor) = donor {
+        attrs.push(("x-donor".to_string(), donor.to_string()));
+    }
+    let mut body = String::new();
+    for (idx, row) in rows.iter().enumerate() {
+        let syms: Vec<String> = row.iter().map(|c| c.to_string()).collect();
+        body.push_str(&format!(
+            "\n        <vector id=\"{idx:02}\"> {} </vector>",
+            syms.join(" ")
+        ));
+    }
+    body.push_str("\n      ");
+    build_span(&attrs, &body)
+}
+
+/// Prepare creation of a custom logic entry from scratch — no donor.
+/// Alias collisions within the overlay are errors; collisions with base
+/// devices are warnings because intentional overrides are supported.
+pub fn prepare_create_logic(
+    base: &str,
+    overlay: &str,
+    spec: &LogicEntrySpec,
+) -> Result<OverlayWritePlan, String> {
+    let validated = validate_logic_spec(spec)?;
+    let conflicts = overlay_alias_conflicts(overlay, &validated.aliases, &[]);
+    if !conflicts.is_empty() {
+        return Err(conflicts.join("; "));
+    }
+    let mut warnings = validated.warnings.clone();
+    warnings.extend(base_alias_warnings(base, "LOGIC", &validated.aliases));
+    let span = build_logic_span(
+        spec.name.trim(),
+        &validated.voltage,
+        spec.pins,
+        spec.note.as_deref(),
+        None,
+        &validated.rows,
+    );
+    let out = insert_checked(overlay.to_string(), "LOGIC", &spec.group, &span)?;
+    let entry = entry_from_span("LOGIC", &spec.group, &span)
+        .ok_or_else(|| "internal error: created entry has no name".to_string())?;
+    Ok(OverlayWritePlan {
+        text: out,
+        warnings,
+        entries: vec![entry],
+        removed: Vec::new(),
+    })
+}
+
+/// Prepare cloning of a logic database entry. The donor span copies
+/// verbatim — vectors included — with only identity attributes changed
+/// and `x-donor` provenance recorded, mirroring memory-clone behavior.
+pub fn prepare_clone_logic(
+    base: &str,
+    overlay: &str,
+    spec: &LogicCloneSpec,
+) -> Result<OverlayWritePlan, String> {
+    validate_text_field("source device name", &spec.donor)?;
+    validate_text_field("device name", &spec.name)?;
+    validate_text_field("manufacturer/group", &spec.group)?;
+    let aliases = split_aliases(&spec.name)?;
+    let conflicts = overlay_alias_conflicts(overlay, &aliases, &[]);
+    if !conflicts.is_empty() {
+        return Err(conflicts.join("; "));
+    }
+    let (donor_span, _donor_group) =
+        extract_donor_span(base, "LOGIC", &spec.donor).ok_or_else(|| {
+            format!(
+                "source device '{}' not found in the logic database",
+                spec.donor
+            )
+        })?;
+    let mut edits = vec![("name", spec.name.trim()), ("x-donor", spec.donor.as_str())];
+    if let Some(note) = spec
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        edits.push(("note", note));
+    }
+    let span = edit_span_attrs(&donor_span, &edits);
+    let warnings = base_alias_warnings(base, "LOGIC", &aliases);
+    let out = insert_checked(overlay.to_string(), "LOGIC", &spec.group, &span)?;
+    let entry = entry_from_span("LOGIC", &spec.group, &span)
+        .ok_or_else(|| "internal error: cloned entry has no name".to_string())?;
+    Ok(OverlayWritePlan {
+        text: out,
+        warnings,
+        entries: vec![entry],
+        removed: Vec::new(),
+    })
+}
+
+/// Prepare an update of a custom logic entry. The span is rebuilt from
+/// the spec — vectors replace wholesale, so per-cell editing is purely a
+/// UI concern — and `x-donor` provenance carries forward automatically.
+/// Note semantics mirror memory updates: `None` leaves the existing note
+/// untouched, `Some("")` clears it.
+pub fn prepare_update_logic(
+    base: &str,
+    overlay: &str,
+    original_name: &str,
+    spec: &LogicEntrySpec,
+) -> Result<OverlayWritePlan, String> {
+    validate_text_field("original device name", original_name)?;
+    let existing = find_logical_entries(overlay, original_name);
+    if existing.is_empty() {
+        return Err(format!("custom entry '{original_name}' not found"));
+    }
+    let validated = validate_logic_spec(spec)?;
+    let ignore: Vec<String> = existing.iter().map(|e| e.span.clone()).collect();
+    let conflicts = overlay_alias_conflicts(overlay, &validated.aliases, &ignore);
+    if !conflicts.is_empty() {
+        return Err(conflicts.join("; "));
+    }
+    let mut warnings = validated.warnings.clone();
+    let prior = &existing[0].span;
+    let donor = span_attr(prior, b"x-donor");
+    let note = match spec.note.as_deref() {
+        None => span_attr(prior, b"note"),
+        Some(n) if n.trim().is_empty() => None,
+        Some(n) => Some(n.trim().to_string()),
+    };
+    warnings.extend(base_alias_warnings(base, "LOGIC", &validated.aliases));
+    let span = build_logic_span(
+        spec.name.trim(),
+        &validated.voltage,
+        spec.pins,
+        note.as_deref(),
+        donor.as_deref(),
+        &validated.rows,
+    );
+    let mut out = overlay.to_string();
+    for victim in &existing {
+        let (next, removed) = remove_exact_span(&out, &victim.span);
+        if !removed {
+            return Err(format!(
+                "could not locate the exact span for '{original_name}' in the overlay;                  the overlay may have been edited concurrently"
+            ));
+        }
+        out = next;
+    }
+    let out = insert_checked(out, "LOGIC", &spec.group, &span)?;
+    let entry = entry_from_span("LOGIC", &spec.group, &span)
+        .ok_or_else(|| "internal error: updated entry has no name".to_string())?;
+    Ok(OverlayWritePlan {
+        text: out,
+        warnings,
+        entries: vec![entry],
+        removed: existing,
+    })
+}
+
 /// Export the named entries from `overlay` as a standalone overlay document
 /// — the same schema as the overlay file itself, so exports re-import
 /// cleanly and remain hand-editable. `names` are primary entry names;
@@ -3613,5 +3881,231 @@ mod sharing_tests {
             "{:?}",
             preview.entries[0].errors
         );
+    }
+
+    fn logic_base_fixture() -> String {
+        concat!(
+            "<logicic>\n",
+            "  <database type=\"LOGIC\">\n",
+            "    <manufacturer name=\"Logic Ic\">\n",
+            "      <ic name=\"7400\" type=\"5\" voltage=\"5V\" pins=\"14\">\n",
+            "        <vector id=\"00\"> 0 0 H 0 0 H G H 0 0 H 0 0 V </vector>\n",
+            "        <vector id=\"01\"> 0 1 H 0 1 H G H 0 1 H 0 1 V </vector>\n",
+            "      </ic>\n",
+            "    </manufacturer>\n",
+            "  </database>\n",
+            "</logicic>\n"
+        )
+        .to_string()
+    }
+
+    fn nand_spec() -> LogicEntrySpec {
+        LogicEntrySpec {
+            group: "TEST".into(),
+            name: "ZZT74LS00".into(),
+            voltage: "5V".into(),
+            pins: 14,
+            note: None,
+            vectors: vec![
+                vec![
+                    '0', '0', 'H', '0', '0', 'H', 'G', 'H', '0', '0', 'H', '0', '0', 'V',
+                ],
+                vec![
+                    '1', '1', 'L', '1', '1', 'L', 'G', 'L', '1', '1', 'L', '1', '1', 'V',
+                ],
+            ],
+        }
+    }
+
+    #[test]
+    fn create_logic_inserts_validated_entry_into_skeleton() {
+        let base = logic_base_fixture();
+        let plan = prepare_create_logic(&base, skeleton(true), &nand_spec()).unwrap();
+        assert!(xml_is_well_formed(&plan.text), "{}", plan.text);
+        assert!(plan.text.contains("ZZT74LS00"), "{}", plan.text);
+        assert!(plan.text.contains("<vector id=\"00\">"), "{}", plan.text);
+        assert!(plan.text.contains("type=\"5\""), "{}", plan.text);
+        assert_eq!(plan.entries.len(), 1);
+        assert_eq!(plan.entries[0].section, "LOGIC");
+        // Scratch creation carries no donor provenance.
+        assert!(!plan.text.contains("x-donor"), "{}", plan.text);
+    }
+
+    #[test]
+    fn create_logic_rejects_invalid_vectors_before_writing() {
+        let base = logic_base_fixture();
+        let mut spec = nand_spec();
+        spec.vectors[0].pop();
+        let err = prepare_create_logic(&base, skeleton(true), &spec).unwrap_err();
+        assert!(err.contains("13 symbols"), "{err}");
+    }
+
+    #[test]
+    fn create_logic_normalizes_lowercase_symbols_and_voltage() {
+        let base = logic_base_fixture();
+        let mut spec = nand_spec();
+        spec.voltage = "5v".into();
+        spec.vectors[0][2] = 'h';
+        let plan = prepare_create_logic(&base, skeleton(true), &spec).unwrap();
+        assert!(plan.text.contains("voltage=\"5V\""), "{}", plan.text);
+        assert!(plan.text.contains(" 0 0 H "), "{}", plan.text);
+    }
+
+    #[test]
+    fn create_logic_rejects_bad_voltage_and_pin_count() {
+        let base = logic_base_fixture();
+        let mut spec = nand_spec();
+        spec.voltage = "five".into();
+        assert!(prepare_create_logic(&base, skeleton(true), &spec).is_err());
+        let mut spec = nand_spec();
+        spec.pins = 200;
+        assert!(prepare_create_logic(&base, skeleton(true), &spec).is_err());
+    }
+
+    #[test]
+    fn create_logic_shadowing_base_warns_but_succeeds() {
+        let base = logic_base_fixture();
+        let mut spec = nand_spec();
+        spec.name = "7400".into();
+        let plan = prepare_create_logic(&base, skeleton(true), &spec).unwrap();
+        assert!(
+            plan.warnings.iter().any(|w| w.contains("7400")),
+            "{:?}",
+            plan.warnings
+        );
+    }
+
+    #[test]
+    fn clone_logic_copies_vectors_verbatim_with_provenance() {
+        let base = logic_base_fixture();
+        let spec = LogicCloneSpec {
+            donor: "7400".into(),
+            group: "TEST".into(),
+            name: "ZZT7400-RELAXED".into(),
+            note: Some("relaxed for GAL replacement".into()),
+        };
+        let plan = prepare_clone_logic(&base, skeleton(true), &spec).unwrap();
+        assert!(xml_is_well_formed(&plan.text), "{}", plan.text);
+        // The donor's exact vector rows ride along unchanged.
+        assert!(
+            plan.text
+                .contains("<vector id=\"00\"> 0 0 H 0 0 H G H 0 0 H 0 0 V </vector>"),
+            "{}",
+            plan.text
+        );
+        assert!(plan.text.contains("x-donor=\"7400\""), "{}", plan.text);
+        assert!(plan.text.contains("ZZT7400-RELAXED"), "{}", plan.text);
+        assert!(
+            plan.text.contains("relaxed for GAL replacement"),
+            "{}",
+            plan.text
+        );
+        // The donor name itself is gone from the cloned identity.
+        assert!(!plan.text.contains("name=\"7400\""), "{}", plan.text);
+    }
+
+    #[test]
+    fn clone_logic_missing_donor_errors() {
+        let base = logic_base_fixture();
+        let spec = LogicCloneSpec {
+            donor: "82S100".into(),
+            group: "TEST".into(),
+            name: "ZZTPLA".into(),
+            note: None,
+        };
+        let err = prepare_clone_logic(&base, skeleton(true), &spec).unwrap_err();
+        assert!(err.contains("82S100"), "{err}");
+    }
+
+    #[test]
+    fn clone_logic_from_real_vendor_corpus() {
+        use std::io::Read as _;
+        let gz = include_bytes!("../embedded/logicic.xml.gz");
+        let mut base = String::new();
+        flate2::read::GzDecoder::new(&gz[..])
+            .read_to_string(&mut base)
+            .unwrap();
+        let spec = LogicCloneSpec {
+            donor: "7400".into(),
+            group: "TEST".into(),
+            name: "ZZT7400".into(),
+            note: None,
+        };
+        let plan = prepare_clone_logic(&base, skeleton(true), &spec).unwrap();
+        let entries = list_entries(&plan.text);
+        assert_eq!(entries.len(), 1);
+        // The cloned vectors must themselves pass corpus-grade validation.
+        let rows = parse_vector_rows(&entries[0].span);
+        let report = validate_logic_vectors(14, &rows);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            rows.len(),
+            4,
+            "vendor 7400: one row per input combination, gates in parallel"
+        );
+    }
+
+    #[test]
+    fn update_logic_replaces_vectors_and_preserves_donor() {
+        let base = logic_base_fixture();
+        let clone = LogicCloneSpec {
+            donor: "7400".into(),
+            group: "TEST".into(),
+            name: "ZZT7400".into(),
+            note: None,
+        };
+        let plan = prepare_clone_logic(&base, skeleton(true), &clone).unwrap();
+        // Relax: mask gate-3 output (pin 11, index 10) with X in both rows.
+        let mut spec = nand_spec();
+        spec.name = "ZZT7400".into();
+        for row in spec.vectors.iter_mut() {
+            row[10] = 'X';
+        }
+        let updated = prepare_update_logic(&base, &plan.text, "ZZT7400", &spec).unwrap();
+        assert!(xml_is_well_formed(&updated.text), "{}", updated.text);
+        assert!(
+            updated.text.contains("x-donor=\"7400\""),
+            "{}",
+            updated.text
+        );
+        assert_eq!(updated.removed.len(), 1);
+        let entries = list_entries(&updated.text);
+        assert_eq!(entries.len(), 1, "update replaces rather than duplicates");
+        let rows = parse_vector_rows(&entries[0].span);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][10], 'X');
+    }
+
+    #[test]
+    fn update_logic_note_semantics_match_memory_updates() {
+        let base = logic_base_fixture();
+        let mut spec = nand_spec();
+        spec.note = Some("first".into());
+        let plan = prepare_create_logic(&base, skeleton(true), &spec).unwrap();
+        // None leaves the note untouched.
+        let mut spec = nand_spec();
+        spec.note = None;
+        let updated = prepare_update_logic(&base, &plan.text, "ZZT74LS00", &spec).unwrap();
+        assert!(updated.text.contains("note=\"first\""), "{}", updated.text);
+        // Some("") clears it.
+        let mut spec = nand_spec();
+        spec.note = Some(String::new());
+        let updated = prepare_update_logic(&base, &updated.text, "ZZT74LS00", &spec).unwrap();
+        assert!(!updated.text.contains("note="), "{}", updated.text);
+    }
+
+    #[test]
+    fn update_logic_missing_entry_errors() {
+        let base = logic_base_fixture();
+        let err = prepare_update_logic(&base, skeleton(true), "ZZTNOPE", &nand_spec()).unwrap_err();
+        assert!(err.contains("ZZTNOPE"), "{err}");
+    }
+
+    #[test]
+    fn create_logic_alias_conflict_is_error() {
+        let base = logic_base_fixture();
+        let plan = prepare_create_logic(&base, skeleton(true), &nand_spec()).unwrap();
+        let err = prepare_create_logic(&base, &plan.text, &nand_spec()).unwrap_err();
+        assert!(err.contains("ZZT74LS00"), "{err}");
     }
 }
