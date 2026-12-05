@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="470" viewBox="0 0 760 470" font-family="Segoe UI, system-ui, sans-serif">
+  <rect width="760" height="470" fill="#ffffff"/>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+    </marker>
+  </defs>
+
+  <!-- Layer 1: app -->
+  <rect x="60" y="24" width="480" height="96" rx="8" fill="#eef2ff" stroke="#6366f1" stroke-width="1.5"/>
+  <text x="80" y="52" font-size="15" font-weight="600" fill="#1e293b">minipro-rs on your computer</text>
+  <text x="80" y="74" font-size="13" fill="#334155">Device database (infoic.xml) — parameter records:</text>
+  <text x="80" y="92" font-size="13" fill="#334155">voltages, memory sizes, timing, chip IDs, pin map indices</text>
+  <text x="80" y="110" font-size="13" font-style="italic" fill="#6366f1">&#8592; your custom entries live here</text>
+
+  <!-- arrow 1 -->
+  <line x1="300" y1="120" x2="300" y2="152" stroke="#475569" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="316" y="142" font-size="12.5" fill="#475569">transaction commands over USB</text>
+
+  <!-- Layer 2: firmware -->
+  <rect x="60" y="160" width="480" height="118" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="80" y="188" font-size="15" font-weight="600" fill="#1e293b">programmer firmware + FPGA</text>
+  <text x="80" y="210" font-size="13" fill="#334155">Programming algorithms — protocol_id selects one</text>
+  <text x="80" y="228" font-size="13" fill="#334155">Pin routing tables — pin_map selects one</text>
+  <text x="80" y="246" font-size="13" fill="#334155">Voltage rails and drivers (VPP / VDD / VCC)</text>
+  <text x="80" y="268" font-size="13" font-style="italic" fill="#b45309">fixed — cannot be extended by editing data</text>
+
+  <!-- arrow 2 -->
+  <line x1="300" y1="278" x2="300" y2="310" stroke="#475569" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="316" y="300" font-size="12.5" fill="#475569">voltages and signals driven onto socket pins</text>
+
+  <!-- Layer 3: chip -->
+  <rect x="60" y="318" width="480" height="56" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+  <text x="80" y="342" font-size="15" font-weight="600" fill="#1e293b">the chip in the ZIF socket</text>
+  <text x="80" y="362" font-size="13" fill="#334155">real silicon — wrong voltages here can damage it</text>
+
+  <!-- side annotation -->
+  <rect x="572" y="160" width="160" height="118" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="586" y="184" font-size="12.5" font-weight="600" fill="#475569">The key fact</text>
+  <text x="586" y="206" font-size="12" fill="#475569">a database entry is</text>
+  <text x="586" y="222" font-size="12" fill="#475569">only input to an</text>
+  <text x="586" y="238" font-size="12" fill="#475569">algorithm that must</text>
+  <text x="586" y="254" font-size="12" fill="#475569">already exist here</text>
+
+  <text x="60" y="418" font-size="13" fill="#475569">A custom entry can re-parameterize a chip the firmware already knows how to talk to.</text>
+  <text x="60" y="438" font-size="13" fill="#475569">It can never teach the programmer a new algorithm — no amount of XML can.</text>
+</svg>
