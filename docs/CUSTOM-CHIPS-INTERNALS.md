@@ -83,6 +83,35 @@ in memory; the caller then writes `plan.text` with `write_overlay_atomic`.
 - Never locate an opening tag's end with `str::find('>')`: `>` is legal
   inside a quoted attribute value. Use the parser-reported event position.
 
+## Logic vector validation (M7)
+
+`parse_vector_rows` + `validate_logic_vectors` in `overlay.rs` validate the
+vector rows of a logic `<ic>` span against its `pins` attribute, and
+`preview_import` runs them on every imported logic entry. The rules are
+evidence-derived — each was checked against all 261 vendor `logicic.xml`
+entries before adoption, and the unit suite includes a corpus regression
+test (`vendor_logic_entries_pass_vector_validation`) that decompresses the
+embedded vendor database and asserts every entry passes with zero errors.
+If a proposed rule ever fails that test, the rule is wrong, not the corpus.
+
+Error-level (zero vendor violations each):
+
+- at least one vector row;
+- every row exactly `pins` symbols wide;
+- symbols drawn from `0 1 L H C X Z G V` only;
+- power-pin column purity — a column carrying `G` or `V` never also carries
+  signal symbols, and never mixes `G` with `V`.
+
+Warning-level: no pure-`G` or pure-`V` column — correct only for unpowered
+parts; the vendor corpus proves the case exists (the `PC827`/`LTV827`
+optocoupler has neither).
+
+Deliberately NOT a rule: input-class (`0`/`1`/`C`) and output-class
+(`L`/`H`/`Z`) symbols mixing within one column. The vendor `4026`/`4034`
+entries do this legitimately — pins driven as stimulus in some rows and
+measured in others — because every vector row applies fresh pin directions;
+there is no static per-pin input/output type to be consistent with.
+
 ## Tauri command surface (M2)
 
 Registered commands in `gui/src-tauri/src/lib.rs`:

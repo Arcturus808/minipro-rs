@@ -2325,6 +2325,17 @@ pub fn preview_import(
             ));
         }
 
+        if database == "logicic" {
+            match span_attr(&raw.span, b"pins").and_then(|p| p.parse::<usize>().ok()) {
+                Some(pins) => {
+                    let report = validate_logic_vectors(pins, &parse_vector_rows(&raw.span));
+                    errors.extend(report.errors);
+                    warnings.extend(report.warnings);
+                }
+                None => errors.push("entry has no valid 'pins' attribute".into()),
+            }
+        }
+
         // Duplicate aliases inside the import file itself — both copies of
         // a name cannot merge into the same overlay. Only earlier entries
         // are compared so exactly one of the duplicates carries the error.
@@ -2373,6 +2384,124 @@ pub fn preview_import(
     }
 
     Ok(ImportPreview { database, entries })
+}
+
+/// Symbols with meaning in a logic-test vector row: `0`/`1`/`C` drive the
+/// pin (input stimulus), `L`/`H`/`Z` measure it, `X` masks the pin for
+/// that row, `G`/`V` mark the ground and supply pins.
+const LOGIC_VECTOR_SYMBOLS: &[char] = &['0', '1', 'L', 'H', 'C', 'X', 'Z', 'G', 'V'];
+
+/// Extract the vector rows of a logic `<ic>` span — one `Vec<char>` of
+/// symbols per `<vector>` element, in document order. Row bodies are
+/// whitespace-separated single-character symbols; unspaced runs (a
+/// hand-editing slip) expand to the same characters and surface as width
+/// or symbol errors during validation rather than being silently dropped.
+pub fn parse_vector_rows(span: &str) -> Vec<Vec<char>> {
+    let mut rows = Vec::new();
+    let mut rest = span;
+    while let Some(start) = rest.find("<vector") {
+        rest = &rest[start..];
+        let Some(open_end) = rest.find('>') else {
+            break;
+        };
+        let Some(close) = rest.find("</vector>") else {
+            break;
+        };
+        if open_end < close {
+            rows.push(
+                rest[open_end + 1..close]
+                    .split_whitespace()
+                    .flat_map(|tok| tok.chars())
+                    .collect(),
+            );
+        }
+        rest = &rest[close + "</vector>".len()..];
+    }
+    rows
+}
+
+/// Result of validating a logic entry's test vectors against its pin
+/// count. Errors make the entry untestable; warnings flag unusual but
+/// legitimate shapes — unpowered parts such as optocouplers carry neither
+/// ground nor supply pins, and pins driven in some rows but measured in
+/// others (vendor `4026`/`4034` style) are valid, so neither is an error.
+#[derive(Debug, Clone, Default)]
+pub struct LogicVectorReport {
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Validate logic-test vectors against the chip's pin count. The rules
+/// are evidence-derived from the vendor corpus: width, symbol set, and
+/// power-pin column purity are errors (zero vendor violations); missing
+/// power pins are warnings only. Column mixing of input (`0`/`1`/`C`) and
+/// output (`L`/`H`/`Z`) symbols is deliberately NOT flagged — vendor data
+/// does it legitimately because every row applies fresh pin directions.
+pub fn validate_logic_vectors(pins: usize, rows: &[Vec<char>]) -> LogicVectorReport {
+    let mut report = LogicVectorReport::default();
+    if rows.is_empty() {
+        report.errors.push("entry has no test vectors".into());
+        return report;
+    }
+    for (idx, row) in rows.iter().enumerate() {
+        if row.len() != pins {
+            report.errors.push(format!(
+                "vector row {} has {} symbols but the chip has {pins} pins",
+                idx + 1,
+                row.len()
+            ));
+        }
+        if let Some(bad) = row.iter().find(|s| !LOGIC_VECTOR_SYMBOLS.contains(s)) {
+            report.errors.push(format!(
+                "vector row {} uses unknown symbol '{bad}' — valid symbols are 0 1 L H C X Z G V",
+                idx + 1
+            ));
+        }
+    }
+    // Column-level checks are only meaningful on full-width rows.
+    if rows.iter().all(|r| r.len() == pins) {
+        let mut ground_cols = 0usize;
+        let mut supply_cols = 0usize;
+        for col in 0..pins {
+            let mut syms: std::collections::HashSet<char> = rows.iter().map(|r| r[col]).collect();
+            syms.remove(&'X');
+            let has_g = syms.remove(&'G');
+            let has_v = syms.remove(&'V');
+            if (has_g || has_v) && !syms.is_empty() {
+                report.errors.push(format!(
+                    "pin {} is marked as power (G/V) in some rows but carries signal                      symbols in others",
+                    col + 1
+                ));
+            }
+            if has_g && has_v {
+                report.errors.push(format!(
+                    "pin {} is marked as both ground (G) and supply (V)",
+                    col + 1
+                ));
+            }
+            if syms.is_empty() {
+                if has_g && !has_v {
+                    ground_cols += 1;
+                }
+                if has_v && !has_g {
+                    supply_cols += 1;
+                }
+            }
+        }
+        if ground_cols == 0 {
+            report.warnings.push(
+                "no pin is marked as ground (G) — correct only for unpowered parts                  such as optocouplers"
+                    .into(),
+            );
+        }
+        if supply_cols == 0 {
+            report.warnings.push(
+                "no pin is marked as supply (V) — correct only for unpowered parts                  such as optocouplers"
+                    .into(),
+            );
+        }
+    }
+    report
 }
 
 /// Export the named entries from `overlay` as a standalone overlay document
@@ -3327,5 +3456,162 @@ mod sharing_tests {
         assert!(text.contains("<vector"), "{text}");
         assert!(text.contains("ZZT7400"));
         assert!(xml_is_well_formed(&text), "{text}");
+    }
+
+    fn logic_span(rows: &str) -> String {
+        format!("<ic name=\"ZZT7400\" type=\"5\" voltage=\"5V\" pins=\"14\">{rows}</ic>")
+    }
+
+    #[test]
+    fn parse_vector_rows_extracts_symbols_in_order() {
+        let span = logic_span(
+            "<vector id=\"00\"> 0 0 H 0 0 H G H 0 0 H 0 0 V </vector>\
+             <vector id=\"01\"> 1 0 L 0 0 H G H 0 0 L 0 0 V </vector>",
+        );
+        let rows = parse_vector_rows(&span);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].len(), 14);
+        assert_eq!(rows[0][0], '0');
+        assert_eq!(rows[0][6], 'G');
+        assert_eq!(rows[1][0], '1');
+        assert_eq!(rows[1][2], 'L');
+    }
+
+    #[test]
+    fn validate_logic_vectors_accepts_valid_rows() {
+        let rows = parse_vector_rows(&logic_span(
+            "<vector id=\"00\"> 0 0 H 0 0 H G H 0 0 H 0 0 V </vector>\
+             <vector id=\"01\"> 1 0 L 0 0 H G H 0 0 L 0 0 V </vector>",
+        ));
+        let report = validate_logic_vectors(14, &rows);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn validate_logic_vectors_requires_rows() {
+        let report = validate_logic_vectors(14, &[]);
+        assert!(report.errors.iter().any(|e| e.contains("no test vectors")));
+    }
+
+    #[test]
+    fn validate_logic_vectors_flags_width_mismatch() {
+        let rows = parse_vector_rows(&logic_span(
+            "<vector id=\"00\"> 0 0 H 0 0 H G H 0 0 H 0 0 </vector>",
+        ));
+        let report = validate_logic_vectors(14, &rows);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("13 symbols") && e.contains("14 pins")),
+            "{:?}",
+            report.errors
+        );
+    }
+
+    #[test]
+    fn validate_logic_vectors_flags_unknown_symbols() {
+        let rows = parse_vector_rows(&logic_span(
+            "<vector id=\"00\"> 0 0 H 0 0 H G H 0 0 H 0 0 W </vector>",
+        ));
+        let report = validate_logic_vectors(14, &rows);
+        assert!(
+            report.errors.iter().any(|e| e.contains("'W'")),
+            "{:?}",
+            report.errors
+        );
+    }
+
+    #[test]
+    fn validate_logic_vectors_flags_power_pin_signal_mix() {
+        // Pin 7 is ground in row 00 but driven low in row 01 — impossible
+        // for real silicon, unlike input/output direction mixing.
+        let rows = parse_vector_rows(&logic_span(
+            "<vector id=\"00\"> 0 0 H 0 0 H G H 0 0 H 0 0 V </vector>\
+             <vector id=\"01\"> 0 0 H 0 0 H 0 H 0 0 H 0 0 V </vector>",
+        ));
+        let report = validate_logic_vectors(14, &rows);
+        assert!(
+            report.errors.iter().any(|e| e.contains("pin 7")),
+            "{:?}",
+            report.errors
+        );
+    }
+
+    #[test]
+    fn validate_logic_vectors_allows_io_direction_mixing() {
+        // Vendor 4026/4034 pattern: pin 2 driven in row 00, measured in
+        // row 01. Electrically valid — every row applies fresh directions.
+        let rows = parse_vector_rows(&logic_span(
+            "<vector id=\"00\"> 0 1 H 0 0 H G H 0 0 H 0 0 V </vector>\
+             <vector id=\"01\"> 0 L H 0 0 H G H 0 0 H 0 0 V </vector>",
+        ));
+        let report = validate_logic_vectors(14, &rows);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    #[test]
+    fn validate_logic_vectors_warns_without_power_pins() {
+        // Optocoupler shape: inputs driven, outputs measured, no G or V.
+        let rows = parse_vector_rows(&logic_span(
+            "<vector id=\"00\"> 0 0 H 0 0 H X H 0 0 H 0 0 X </vector>",
+        ));
+        let report = validate_logic_vectors(14, &rows);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.warnings.len(), 2, "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn vendor_logic_entries_pass_vector_validation() {
+        use std::io::Read as _;
+        let gz = include_bytes!("../embedded/logicic.xml.gz");
+        let mut xml = String::new();
+        flate2::read::GzDecoder::new(&gz[..])
+            .read_to_string(&mut xml)
+            .unwrap();
+        let entries = extract_ics(&xml);
+        assert!(
+            entries.len() > 200,
+            "corpus sanity — expected the full vendor set, got {}",
+            entries.len()
+        );
+        let mut failures = Vec::new();
+        for entry in &entries {
+            let pins: usize = span_attr(&entry.span, b"pins")
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(0);
+            let report = validate_logic_vectors(pins, &parse_vector_rows(&entry.span));
+            if !report.errors.is_empty() {
+                let name = span_attr(&entry.span, b"name").unwrap_or_default();
+                failures.push(format!("{name}: {:?}", report.errors));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn preview_import_flags_bad_logic_vectors() {
+        let import = concat!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n",
+            "<logicic>\n",
+            "  <database type=\"LOGIC\">\n",
+            "    <custom name=\"TEST\">\n",
+            "      <ic name=\"ZZTBAD\" type=\"5\" voltage=\"5V\" pins=\"14\">",
+            "<vector id=\"00\"> 0 0 H 0 0 H G H 0 0 H 0 0 </vector>",
+            "</ic>\n",
+            "    </custom>\n",
+            "  </database>\n",
+            "</logicic>\n"
+        );
+        let preview = preview_import("", skeleton(true), import).unwrap();
+        assert!(
+            preview.entries[0]
+                .errors
+                .iter()
+                .any(|e| e.contains("13 symbols")),
+            "{:?}",
+            preview.entries[0].errors
+        );
     }
 }
