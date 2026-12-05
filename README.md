@@ -551,6 +551,8 @@ Advanced users can still hand-edit the overlay XML. Copy a complete existing-dev
 
 A whole-file custom database directory remains useful for community vector packs or wholesale database replacements, but it is no longer the recommended way to add one chip variant: a minimal replacement file drops every other built-in device, while the overlay preserves the base database and receives database updates normally.
 
+For hand-editing the overlay files directly — multi-entry work, logic IC vectors, or simply understanding what the editor does — see [docs/CUSTOM-DEVICES-HAND-AUTHORING.md](docs/CUSTOM-DEVICES-HAND-AUTHORING.md), a guided reference covering the entry anatomy, attribute reference, and validation workflow.
+
 ---
 
 ## Programmer Compatibility
