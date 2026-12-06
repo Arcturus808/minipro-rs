@@ -1,0 +1,805 @@
+<script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
+  import LogicTestGrid from "./LogicTestGrid.svelte";
+  import { isConnected } from "../stores/device";
+  import { isRunning } from "../stores/operations";
+  import {
+    inferLogicPinTypes,
+    testLogicVectors,
+    validLogicSymbolForRole,
+    vectorRowsToWire,
+    type LogicVectorTestResult,
+  } from "../customChips";
+
+  type PinType = "input" | "output" | "clock" | "ground" | "vcc" | "mixed" | "unused";
+
+  let {
+    rows = $bindable(),
+    pinTypes = $bindable(),
+    pins,
+    voltage,
+    disabled = false,
+  }: {
+    rows: string[][];
+    pinTypes: string[];
+    pins: number;
+    voltage: string;
+    disabled?: boolean;
+  } = $props();
+
+  const VALID_SYMBOLS = new Set(["0", "1", "L", "H", "C", "Z", "X", "G", "V"]);
+  const TYPE_LABELS: Record<string, string> = {
+    input: "Input",
+    output: "Output",
+    clock: "Clock",
+    ground: "GND",
+    vcc: "VCC",
+    mixed: "Mixed",
+    unused: "Ignore",
+  };
+
+  let activeRow = $state(0);
+  let activeCol = $state(0);
+  let cellSize = $state(26);
+  let gridEl: HTMLDivElement | null = null;
+  let columnPin = $state(1);
+  let columnSymbol = $state("0");
+  let editorMessage = $state("");
+  let testBusy = $state(false);
+  let testError = $state("");
+  let testResult = $state<LogicVectorTestResult | null>(null);
+
+  function rowSymbols(col: number): string[] {
+    return rows.map((row) => (row[col] ?? "X").toUpperCase());
+  }
+
+  $effect(() => {
+    if (pins <= 0) return;
+    if (pinTypes.length !== pins) {
+      const inferred = inferLogicPinTypes(rows, pins);
+      pinTypes = Array.from({ length: pins }, (_, i) => pinTypes[i] ?? inferred[i]);
+    }
+  });
+
+  $effect(() => {
+    if (pins <= 0) return;
+    if (rows.length === 0) {
+      rows = [Array.from({ length: pins }, () => "X")];
+      return;
+    }
+    if (rows.some((row) => row.length !== pins)) {
+      rows = rows.map((row) => {
+        const next = row.slice(0, pins);
+        while (next.length < pins) next.push("X");
+        return next;
+      });
+    }
+  });
+
+  $effect(() => {
+    if (activeRow >= rows.length) activeRow = Math.max(0, rows.length - 1);
+    if (activeCol >= pins) activeCol = Math.max(0, pins - 1);
+    if (columnPin > pins) columnPin = Math.max(1, pins);
+  });
+
+  function cellIsValid(row: number, col: number): boolean {
+    return validLogicSymbolForRole(pinTypes[col], rows[row]?.[col] ?? "X");
+  }
+
+  let mismatchCount = $derived.by(() => {
+    let count = 0;
+    for (let r = 0; r < rows.length; r++) {
+      for (let c = 0; c < pins; c++) {
+        const sym = (rows[r]?.[c] ?? "").toUpperCase();
+        if (!VALID_SYMBOLS.has(sym) || !cellIsValid(r, c)) count++;
+      }
+    }
+    return count;
+  });
+
+  function clearTestResult() {
+    testResult = null;
+    testError = "";
+  }
+
+  function replaceCell(row: number, col: number, symbol: string) {
+    const sym = symbol.toUpperCase();
+    if (!validLogicSymbolForRole(pinTypes[col], sym)) {
+      editorMessage = `Pin ${col + 1} is ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}; '${sym}' is not valid there. Change the pin role first if this column is intentionally mixed.`;
+      return false;
+    }
+    rows = rows.map((r, ri) => ri === row ? r.map((c, ci) => ci === col ? sym : c) : r);
+    editorMessage = "";
+    clearTestResult();
+    return true;
+  }
+
+  function advanceCell() {
+    if (activeCol + 1 < pins) {
+      activeCol++;
+    } else if (activeRow + 1 < rows.length) {
+      activeCol = 0;
+      activeRow++;
+    }
+  }
+
+  function moveActive(dr: number, dc: number) {
+    activeRow = Math.max(0, Math.min(rows.length - 1, activeRow + dr));
+    activeCol = Math.max(0, Math.min(pins - 1, activeCol + dc));
+  }
+
+  function onGridKeydown(e: KeyboardEvent) {
+    if (disabled) return;
+    const key = e.key;
+    if (key === "ArrowUp") { e.preventDefault(); moveActive(-1, 0); return; }
+    if (key === "ArrowDown") { e.preventDefault(); moveActive(1, 0); return; }
+    if (key === "ArrowLeft") { e.preventDefault(); moveActive(0, -1); return; }
+    if (key === "ArrowRight") { e.preventDefault(); moveActive(0, 1); return; }
+    if (key === "Enter") { e.preventDefault(); moveActive(1, 0); return; }
+    if (key === "Tab") { e.preventDefault(); moveActive(0, e.shiftKey ? -1 : 1); return; }
+    if (key === "Delete" || key === "Backspace") {
+      e.preventDefault();
+      replaceCell(activeRow, activeCol, "X");
+      return;
+    }
+    if (key.length === 1 && /^[01lhzxcgv]$/i.test(key)) {
+      e.preventDefault();
+      if (replaceCell(activeRow, activeCol, key)) advanceCell();
+    }
+  }
+
+  function selectCell(row: number, col: number) {
+    activeRow = row;
+    activeCol = col;
+    gridEl?.focus();
+  }
+
+  function mutateRows(mutate: (next: string[][]) => string[][]) {
+    rows = mutate(rows.map((row) => [...row]));
+    clearTestResult();
+  }
+
+  function addRow() {
+    mutateRows((next) => [...next, Array.from({ length: pins }, () => "X")]);
+    activeRow = rows.length - 1;
+  }
+
+  function insertRow() {
+    mutateRows((next) => {
+      next.splice(activeRow + 1, 0, Array.from({ length: pins }, () => "X"));
+      return next;
+    });
+    activeRow++;
+  }
+
+  function duplicateRow() {
+    mutateRows((next) => {
+      next.splice(activeRow + 1, 0, [...next[activeRow]]);
+      return next;
+    });
+    activeRow++;
+  }
+
+  function deleteRow() {
+    if (rows.length <= 1) return;
+    mutateRows((next) => next.filter((_, i) => i !== activeRow));
+    activeRow = Math.min(activeRow, rows.length - 1);
+  }
+
+  function moveRow(delta: number) {
+    const target = activeRow + delta;
+    if (target < 0 || target >= rows.length) return;
+    mutateRows((next) => {
+      const [row] = next.splice(activeRow, 1);
+      next.splice(target, 0, row);
+      return next;
+    });
+    activeRow = target;
+  }
+
+  function setPinType(pin: number, type: string) {
+    pinTypes = pinTypes.map((t, i) => i === pin ? type : t);
+    editorMessage = `Pin ${pin + 1} marked as ${TYPE_LABELS[type] ?? type}. Existing vector cells were left unchanged; use the column operation if the whole column should be filled.`;
+  }
+
+  function inferAllPinTypes() {
+    pinTypes = inferLogicPinTypes(rows, pins);
+    editorMessage = "Pin roles inferred from the current vector symbols. Review mixed and power pins before saving.";
+  }
+
+  function applyColumn() {
+    const col = columnPin - 1;
+    const sym = columnSymbol.toUpperCase();
+    if (!validLogicSymbolForRole(pinTypes[col], sym)) {
+      editorMessage = `Pin ${columnPin} is ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}; '${sym}' is not valid there.`;
+      return;
+    }
+    rows = rows.map((row) => row.map((cell, i) => i === col ? sym : cell));
+    editorMessage = `Set pin ${columnPin} to ${sym} in all rows.`;
+    clearTestResult();
+  }
+
+  function splitPasteLine(line: string): string[] {
+    const delimiter = line.includes("\t") ? "\t" : line.includes(",") ? "," : null;
+    return delimiter
+      ? line.split(delimiter).map((part) => part.trim())
+      : line.trim().split(/\s+/).filter(Boolean);
+  }
+
+  function expandPasteRow(row: string[]): string[] {
+    const out: string[] = [];
+    for (const part of row) {
+      const token = part.trim();
+      if (!token) {
+        out.push("X");
+      } else if (token.length > 1 && /^[01lhczxgv]+$/i.test(token)) {
+        out.push(...[...token]);
+      } else {
+        out.push(token);
+      }
+    }
+    return out;
+  }
+
+  function pasteText(text: string) {
+    if (disabled || !text.trim()) return;
+    let matrix = text
+      .replace(/\r/g, "")
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map(splitPasteLine)
+      .filter((row) => row.length > 0);
+    if (matrix.length === 0) return;
+
+    const first = matrix[0].map((cell) => cell.toLowerCase());
+    const hasHeader = first[0] === "vec" || first.some((cell) => /^pin\s*\d+$/.test(cell));
+    if (hasHeader) matrix = matrix.slice(1);
+    if (matrix.length === 0) return;
+
+    const sequentialIndexes = matrix.every((row, i) => {
+      const n = parseInt(row[0] ?? "", 10);
+      return Number.isFinite(n) && n === i + 1;
+    });
+    const numberedRows = matrix.every((row) => row.length >= pins + 1) && (hasHeader || sequentialIndexes);
+    if (numberedRows) matrix = matrix.map((row) => row.slice(1));
+    matrix = matrix.map(expandPasteRow);
+
+    const fullRows = matrix.every((row) => row.length >= pins);
+    const startCol = fullRows ? 0 : activeCol;
+    const next = rows.map((row) => [...row]);
+    while (next.length < activeRow + matrix.length) {
+      next.push(Array.from({ length: pins }, () => "X"));
+    }
+
+    let written = 0;
+    let unknown = 0;
+    let typeMismatch = 0;
+    let clipped = false;
+    for (let r = 0; r < matrix.length; r++) {
+      for (let c = 0; c < matrix[r].length; c++) {
+        const targetCol = startCol + c;
+        if (targetCol >= pins) { clipped = true; continue; }
+        let sym = (matrix[r][c][0] ?? "X").toUpperCase();
+        if (!VALID_SYMBOLS.has(sym)) {
+          unknown++;
+          sym = "X";
+        }
+        if (!validLogicSymbolForRole(pinTypes[targetCol], sym)) typeMismatch++;
+        next[activeRow + r][targetCol] = sym;
+        written++;
+      }
+    }
+    rows = next;
+    activeRow = Math.min(rows.length - 1, activeRow + matrix.length - 1);
+    activeCol = Math.min(pins - 1, startCol + Math.max(...matrix.map((row) => row.length)) - 1);
+    editorMessage = `${numberedRows ? "Ignored the vector-number column. " : ""}Pasted ${written} cell${written === 1 ? "" : "s"}${unknown ? `; ${unknown} unknown symbol${unknown === 1 ? "" : "s"} became X` : ""}${typeMismatch ? `; ${typeMismatch} conflict${typeMismatch === 1 ? "" : "s"} with pin roles` : ""}${clipped ? "; extra columns were clipped" : ""}.`;
+    clearTestResult();
+  }
+
+  function onPaste(e: ClipboardEvent) {
+    e.preventDefault();
+    pasteText(e.clipboardData?.getData("text") ?? "");
+  }
+
+  async function pasteClipboard() {
+    try {
+      pasteText(await invoke<string>("plugin:clipboard-manager|read_text"));
+    } catch (e) {
+      editorMessage = `Could not read the clipboard: ${e}`;
+    }
+  }
+
+  async function copyRows() {
+    const header = ["Vec", ...Array.from({ length: pins }, (_, i) => `Pin${i + 1}`)];
+    const body = rows.map((row, i) => [String(i + 1), ...row].join("\t"));
+    try {
+      await invoke("plugin:clipboard-manager|write_text", { text: [header.join("\t"), ...body].join("\n") });
+      editorMessage = "Copied the vector table as TSV.";
+    } catch (e) {
+      editorMessage = `Could not copy the table: ${e}`;
+    }
+  }
+
+  async function runVectorTest() {
+    testBusy = true;
+    testError = "";
+    testResult = null;
+    try {
+      testResult = await testLogicVectors({ voltage, pins, vectors: vectorRowsToWire(rows) });
+    } catch (e) {
+      testError = String(e);
+    } finally {
+      testBusy = false;
+    }
+  }
+
+  function handleWheel(e: WheelEvent) {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    cellSize = Math.max(18, Math.min(42, cellSize + (e.deltaY < 0 ? 2 : -2)));
+  }
+
+  $effect(() => {
+    const el = gridEl;
+    if (!el) return;
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    return () => el.removeEventListener("wheel", handleWheel);
+  });
+
+  let failureSummary = $derived.by(() => {
+    if (!testResult) return [];
+    const symbols = "01LHCZXGV";
+    const twoPass = testResult.step2.length > 0;
+    const out: string[] = [];
+    for (let v = 0; v < testResult.vectorCount && out.length < 12; v++) {
+      for (let p = 0; p < testResult.pinCount && out.length < 12; p++) {
+        const idx = v * testResult.pinCount + p;
+        const state = testResult.vectors[idx];
+        const s1 = testResult.step1[idx];
+        const s2 = twoPass ? testResult.step2[idx] : 0;
+        let bad = false;
+        if (twoPass) {
+          if (state === 2) bad = s1 !== 0 || s2 !== 0;
+          else if (state === 3) bad = s1 === 0 || s2 === 0;
+          else if (state === 5) bad = s1 === 0 || s2 !== 0;
+        } else {
+          if (state === 2) bad = s1 !== 0;
+          else if (state === 3 || state === 5) bad = s1 === 0;
+        }
+        if (bad) {
+          out.push(`Vector ${v + 1}, pin ${p + 1}: expected ${symbols[state] ?? "?"}, measured pull-up=${s1}${twoPass ? `, pull-down=${s2}` : ""}`);
+        }
+      }
+    }
+    return out;
+  });
+
+  function symbolClass(row: number, col: number): string {
+    const sym = (rows[row]?.[col] ?? "X").toUpperCase();
+    if (!cellIsValid(row, col)) return "cell-invalid";
+    if (sym === "0" || sym === "1" || sym === "C") return "cell-input";
+    if (sym === "L" || sym === "H" || sym === "Z") return "cell-output";
+    if (sym === "G" || sym === "V") return "cell-power";
+    return "cell-ignore";
+  }
+
+  let leftPins = $derived(Array.from({ length: Math.ceil(pins / 2) }, (_, i) => i));
+  let rightPins = $derived.by(() => {
+    const start = Math.ceil(pins / 2);
+    return Array.from({ length: pins - start }, (_, i) => pins - 1 - i);
+  });
+</script>
+
+<div class="logic-vector-editor">
+  <details class="semantics-note">
+    <summary>How logic vectors execute</summary>
+    <div class="space-y-1">
+      <p>Each row applies its input symbols, pulses any C pins, then measures output symbols. There is no reset between rows: sequential logic state persists into the next row.</p>
+      <p>The programmer runs the complete sequence twice — once with output pull-ups and once with pull-downs to detect Z — so stateful tests must also pass when the second pass starts from the first pass's end state.</p>
+      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Paste TSV/CSV spreadsheet rows with Ctrl+V. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
+    </div>
+  </details>
+
+  <div class="logic-editor-columns">
+    <section class="pin-definition-panel" aria-label="Pin definitions">
+      <div class="panel-title">Pin definitions</div>
+      <button type="button" class="btn preset-tonal text-xs px-2 py-1 mb-2" disabled={disabled} onclick={inferAllPinTypes}>Infer from vectors</button>
+      <div class="dip-diagram">
+        <div class="dip-column">
+          {#each leftPins as pin}
+            <div class="pin-def-row">
+              <span class="pin-no">{pin + 1}</span>
+              <select class="pin-type-select" value={pinTypes[pin] ?? "mixed"} disabled={disabled} onchange={(e) => setPinType(pin, e.currentTarget.value)}>
+                {#each Object.entries(TYPE_LABELS) as [value, label]}
+                  <option value={value}>{label}</option>
+                {/each}
+              </select>
+            </div>
+          {/each}
+        </div>
+        <div class="dip-body">
+          <div class="dip-notch"></div>
+          <span>{pins}-pin<br />DIP</span>
+        </div>
+        <div class="dip-column">
+          {#each rightPins as pin}
+            <div class="pin-def-row pin-def-right">
+              <select class="pin-type-select" value={pinTypes[pin] ?? "mixed"} disabled={disabled} onchange={(e) => setPinType(pin, e.currentTarget.value)}>
+                {#each Object.entries(TYPE_LABELS) as [value, label]}
+                  <option value={value}>{label}</option>
+                {/each}
+              </select>
+              <span class="pin-no">{pin + 1}</span>
+            </div>
+          {/each}
+        </div>
+      </div>
+      <p class="pin-help">Power pins must use G or V in every row. Use Mixed for pins legitimately driven in some rows and measured in others.</p>
+    </section>
+
+    <section class="vector-table-panel" aria-label="Vector table">
+      <div class="vector-toolbar">
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled} onclick={addRow}>Add row</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled} onclick={insertRow}>Insert</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled} onclick={duplicateRow}>Duplicate</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled || rows.length <= 1} onclick={deleteRow}>Delete</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled || activeRow === 0} onclick={() => moveRow(-1)}>Up</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled || activeRow >= rows.length - 1} onclick={() => moveRow(1)}>Down</button>
+        <span class="toolbar-separator"></span>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled} onclick={pasteClipboard}>Paste clipboard</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled} onclick={copyRows}>Copy TSV</button>
+      </div>
+
+      <div class="column-operation">
+        <span>Set pin</span>
+        <select class="select text-xs" bind:value={columnPin} disabled={disabled}>
+          {#each Array(pins) as _, i}
+            <option value={i + 1}>{i + 1}</option>
+          {/each}
+        </select>
+        <span>to</span>
+        <select class="select text-xs" bind:value={columnSymbol} disabled={disabled}>
+          {#each [...VALID_SYMBOLS] as sym}
+            <option value={sym}>{sym}</option>
+          {/each}
+        </select>
+        <span>in all rows</span>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled} onclick={applyColumn}>Apply</button>
+      </div>
+
+      {#if editorMessage}
+        <div class="editor-message">{editorMessage}</div>
+      {/if}
+      {#if mismatchCount > 0}
+        <div class="editor-warning">{mismatchCount} cell{mismatchCount === 1 ? "" : "s"} conflict with the selected pin roles or use unknown symbols.</div>
+      {/if}
+
+      <div
+        bind:this={gridEl}
+        class="vector-grid-scroll"
+        tabindex="0"
+        role="grid"
+        aria-label="Editable logic test vectors"
+        onkeydown={onGridKeydown}
+        onpaste={onPaste}
+      >
+        <table class="vector-editor-table" style="--cell-size: {cellSize}px;">
+          <thead>
+            <tr>
+              <th class="vector-row-header">Vec</th>
+              {#each Array(pins) as _, col}
+                <th class="vector-pin-header" title={`Pin ${col + 1}: ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}`} onclick={() => columnPin = col + 1}>{col + 1}</th>
+              {/each}
+            </tr>
+          </thead>
+          <tbody>
+            {#each rows as row, rowIndex}
+              <tr>
+                <th class="vector-row-header" class:row-active={rowIndex === activeRow}>{rowIndex + 1}</th>
+                {#each row as cell, colIndex}
+                  <td>
+                    <button
+                      type="button"
+                      tabindex="-1"
+                      class="vector-cell {symbolClass(rowIndex, colIndex)}"
+                      class:cell-active={rowIndex === activeRow && colIndex === activeCol}
+                      disabled={disabled}
+                      title={`Pin ${colIndex + 1}, vector ${rowIndex + 1}`}
+                      onclick={() => selectCell(rowIndex, colIndex)}
+                    >{(cell || "X").toUpperCase()}</button>
+                  </td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="test-row">
+        <button
+          type="button"
+          class="btn preset-tonal text-xs px-3 py-1.5"
+          disabled={disabled || testBusy || !$isConnected || $isRunning || rows.length === 0 || mismatchCount > 0}
+          title={!$isConnected ? "Connect a programmer to test these vectors" : mismatchCount > 0 ? "Resolve pin-role conflicts before testing" : "Run these unsaved vectors against the inserted chip"}
+          onclick={runVectorTest}
+        >
+          {testBusy ? "Testing…" : "Test vectors on inserted chip"}
+        </button>
+        {#if !$isConnected}
+          <span class="test-hint">No programmer connected.</span>
+        {:else}
+          <span class="test-hint">The entry is not saved before testing.</span>
+        {/if}
+      </div>
+
+      {#if testError}
+        <div class="test-error">{testError}</div>
+      {/if}
+      {#if testResult}
+        {#if failureSummary.length > 0}
+          <div class="failure-list">
+            {#each failureSummary as failure}
+              <div>{failure}</div>
+            {/each}
+            {#if testResult.errors > failureSummary.length}
+              <div>…and {testResult.errors - failureSummary.length} more mismatch{testResult.errors - failureSummary.length === 1 ? "" : "es"}; inspect the red cells below.</div>
+            {/if}
+          </div>
+        {/if}
+        <div class="test-result-box">
+          <LogicTestGrid result={testResult} />
+        </div>
+      {/if}
+    </section>
+  </div>
+</div>
+
+<style>
+  .logic-vector-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .semantics-note {
+    border: 1px solid var(--caution-border);
+    background: var(--caution-bg);
+    color: var(--caution-text);
+    border-radius: 5px;
+    padding: 6px 9px;
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .semantics-note summary {
+    cursor: pointer;
+    font-weight: 700;
+  }
+  .semantics-note p { margin: 4px 0 0; }
+  .logic-editor-columns {
+    display: grid;
+    grid-template-columns: 285px minmax(0, 1fr);
+    gap: 10px;
+    min-width: 0;
+  }
+  .pin-definition-panel, .vector-table-panel {
+    min-width: 0;
+    border: 1px solid var(--modal-border-color);
+    border-radius: 6px;
+    padding: 8px;
+  }
+  .panel-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    opacity: 0.65;
+    margin-bottom: 7px;
+  }
+  .dip-diagram {
+    display: grid;
+    grid-template-columns: 1fr 52px 1fr;
+    gap: 4px;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .dip-column {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .dip-body {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    min-height: 88px;
+    border: 2px solid rgba(128, 128, 128, 0.35);
+    border-radius: 7px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: 10px;
+    text-align: center;
+    opacity: 0.7;
+  }
+  .dip-notch {
+    width: 16px;
+    height: 8px;
+    border: 2px solid rgba(128, 128, 128, 0.4);
+    border-top: none;
+    border-radius: 0 0 10px 10px;
+  }
+  .pin-def-row {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .pin-def-right { justify-content: flex-end; }
+  .pin-no {
+    width: 18px;
+    font-family: "Hack", "Consolas", monospace;
+    font-size: 10px;
+    text-align: center;
+    opacity: 0.65;
+  }
+  .pin-type-select {
+    width: 82px;
+    border: 1px solid var(--modal-border-color);
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font-size: 10px;
+    padding: 2px 3px;
+  }
+  .pin-help {
+    margin-top: 7px;
+    font-size: 10px;
+    line-height: 1.35;
+    opacity: 0.6;
+  }
+  .vector-toolbar, .column-operation, .test-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 6px;
+  }
+  .toolbar-separator {
+    width: 1px;
+    height: 18px;
+    background: var(--modal-border-color);
+    margin: 0 2px;
+  }
+  .column-operation {
+    font-size: 11px;
+    opacity: 0.85;
+  }
+  .editor-message, .editor-warning, .test-error {
+    border-radius: 4px;
+    font-size: 11px;
+    line-height: 1.35;
+    margin-bottom: 6px;
+    padding: 5px 7px;
+  }
+  .editor-message {
+    background: rgba(59, 130, 246, 0.1);
+    border: 1px solid rgba(59, 130, 246, 0.22);
+  }
+  .editor-warning, .test-error {
+    background: var(--caution-bg);
+    border: 1px solid var(--caution-border);
+    color: var(--caution-text);
+  }
+  .test-error {
+    background: rgba(220, 38, 38, 0.1);
+    border-color: rgba(220, 38, 38, 0.25);
+    color: #dc2626;
+  }
+  .vector-grid-scroll {
+    max-height: 360px;
+    overflow: auto;
+    border: 1px solid var(--modal-border-color);
+    border-radius: 5px;
+    outline: none;
+  }
+  .vector-grid-scroll:focus {
+    border-color: var(--color-primary-500, #3b82f6);
+  }
+  .vector-editor-table {
+    border-collapse: separate;
+    border-spacing: 0;
+    font-family: "Hack", "Consolas", monospace;
+    font-size: calc(var(--cell-size) * 0.42);
+  }
+  .vector-pin-header, .vector-row-header {
+    position: sticky;
+    z-index: 2;
+    background: var(--bg-color);
+    color: inherit;
+    font-weight: 600;
+    border-bottom: 1px solid var(--modal-border-color);
+    padding: 3px;
+    text-align: center;
+  }
+  .vector-pin-header {
+    top: 0;
+    min-width: var(--cell-size);
+    cursor: pointer;
+  }
+  .vector-row-header {
+    left: 0;
+    min-width: 38px;
+    z-index: 3;
+    border-right: 1px solid var(--modal-border-color);
+  }
+  thead .vector-row-header {
+    z-index: 4;
+  }
+  tbody .vector-row-header {
+    border-bottom: 1px solid rgba(128, 128, 128, 0.15);
+  }
+  .row-active {
+    color: var(--color-primary-500, #3b82f6);
+  }
+  .vector-cell {
+    width: var(--cell-size);
+    height: calc(var(--cell-size) * 0.86);
+    padding: 0;
+    border: 1px solid rgba(128, 128, 128, 0.14);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: center;
+    cursor: cell;
+  }
+  .vector-cell:hover {
+    border-color: var(--color-primary-500, #3b82f6);
+  }
+  .cell-active {
+    outline: 2px solid var(--color-primary-500, #3b82f6);
+    outline-offset: -2px;
+    z-index: 1;
+    position: relative;
+  }
+  .cell-input { background: rgba(59, 130, 246, 0.12); }
+  .cell-output { background: rgba(34, 197, 94, 0.13); }
+  .cell-power { background: rgba(234, 179, 8, 0.13); }
+  .cell-ignore { opacity: 0.58; }
+  .cell-invalid {
+    background: rgba(220, 38, 38, 0.18);
+    color: #dc2626;
+    font-weight: 700;
+  }
+  .test-row {
+    margin-top: 7px;
+    margin-bottom: 0;
+  }
+  .test-hint {
+    font-size: 11px;
+    opacity: 0.55;
+  }
+  .failure-list {
+    margin-top: 7px;
+    border: 1px solid rgba(220, 38, 38, 0.25);
+    background: rgba(220, 38, 38, 0.08);
+    color: #dc2626;
+    border-radius: 4px;
+    padding: 5px 7px;
+    font-family: "Hack", "Consolas", monospace;
+    font-size: 10px;
+    line-height: 1.45;
+  }
+  .test-result-box {
+    height: 260px;
+    margin-top: 8px;
+    border: 1px solid var(--modal-border-color);
+    border-radius: 5px;
+    overflow: hidden;
+  }
+  @media (max-width: 980px) {
+    .logic-editor-columns { grid-template-columns: 1fr; }
+    .dip-diagram { max-height: 220px; }
+  }
+</style>

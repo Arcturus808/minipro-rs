@@ -11,7 +11,7 @@ use minipro_core::{
     batch::{patch_serial, SerialChecksum, SerialConfig, SerialEndian, SerialFormat},
     database::{
         chip_id_mismatch_info, chip_id_mismatch_note, find_device, find_device_any, get_pin_map,
-        list_devices_by_model, DatabasePaths,
+        list_devices_by_model, parse_logic_device_xml, DatabasePaths,
     },
     device::{ChipType, Device, PackageDetails, ProgrammerModel, Voltages},
     operations::{
@@ -483,7 +483,7 @@ fn custom_infoic_overlay_path() -> Result<PathBuf, String> {
 
 /// Input for creating or updating a custom logic entry. `vectors` are
 /// rows as space-separated symbol strings (`"0 0 H L …"`) — the wire
-/// format M8's grid editor will produce; the backend parses and validates.
+/// format used by the grid editor; the backend parses and validates.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct LogicEntryInput {
     pub group: String,
@@ -495,18 +495,44 @@ pub struct LogicEntryInput {
 }
 
 /// Input for cloning a logic database entry (variant-relaxation workflow).
+/// Optional voltage/pin/vector fields are the edited clone state; omitted
+/// fields preserve the donor exactly.
 #[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LogicCloneInput {
     pub donor_name: String,
     pub group: String,
     pub name: String,
     pub note: Option<String>,
+    pub voltage: Option<String>,
+    pub pins: Option<usize>,
+    pub vectors: Option<Vec<String>>,
 }
 
 fn parse_vector_input(rows: &[String]) -> Vec<Vec<char>> {
     rows.iter()
         .map(|row| row.split_whitespace().flat_map(|tok| tok.chars()).collect())
         .collect()
+}
+
+fn vector_rows_wire(rows: &[Vec<char>]) -> Vec<String> {
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .map(char::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+fn xml_escape_attr(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 fn logic_entry_spec(input: LogicEntryInput) -> minipro_core::overlay::LogicEntrySpec {
@@ -521,7 +547,6 @@ fn logic_entry_spec(input: LogicEntryInput) -> minipro_core::overlay::LogicEntry
 }
 
 /// Overlay path for either database kind (`infoic` or `logicic`).
-
 fn custom_overlay_path_for(database: &str) -> Result<(PathBuf, bool), String> {
     let (filename, is_logic) = match database {
         "infoic" => (minipro_core::overlay::CUSTOM_INFOIC_FILENAME, false),
@@ -585,12 +610,13 @@ fn custom_write_result(
     plan: minipro_core::overlay::OverlayWritePlan,
     path: &Path,
     backup: Option<PathBuf>,
+    database: &str,
 ) -> CustomChipWriteResultDto {
     CustomChipWriteResultDto {
         entries: plan
             .entries
             .into_iter()
-            .map(|entry| custom_entry_dto(entry, "infoic"))
+            .map(|entry| custom_entry_dto(entry, database))
             .collect(),
         removed: plan.removed.len(),
         warnings: plan.warnings,
@@ -3380,6 +3406,118 @@ pub async fn do_logic_test(
     }
 }
 
+/// Input for hardware-testing vectors that exist only in the custom-entry
+/// editor. No device is selected and nothing is written to either database.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LogicVectorTestInput {
+    pub voltage: String,
+    pub pins: usize,
+    pub vectors: Vec<String>,
+}
+
+/// Test editor-held logic vectors against the inserted chip by parsing an
+/// ephemeral in-memory logic database entry. This preserves the core M8
+/// edit-test-edit loop: users can validate a table before committing it to
+/// `custom-logicic.xml`.
+#[tauri::command]
+pub async fn test_logic_vectors(
+    input: LogicVectorTestInput,
+    state: State<'_, Arc<AppState>>,
+) -> Result<LogicTestResultDto, String> {
+    if !(4..=64).contains(&input.pins) {
+        return Err(format!(
+            "pin count {} is outside the supported range 4–64",
+            input.pins
+        ));
+    }
+    let rows: Vec<Vec<char>> = parse_vector_input(&input.vectors)
+        .iter()
+        .map(|row| row.iter().map(|c| c.to_ascii_uppercase()).collect())
+        .collect();
+    let report = minipro_core::overlay::validate_logic_vectors(input.pins, &rows);
+    if !report.errors.is_empty() {
+        return Err(report.errors.join("; "));
+    }
+    if minipro_core::device::lookup_voltage(
+        minipro_core::device::LOGIC_VCC_VOLTAGES,
+        &input.voltage,
+    )
+    .is_none()
+    {
+        return Err(format!(
+            "unsupported logic supply voltage '{}' — valid values: {}",
+            input.voltage,
+            minipro_core::device::voltage_table_names(minipro_core::device::LOGIC_VCC_VOLTAGES)
+        ));
+    }
+
+    let ic_name = "EditorVectors";
+    let vector_xml = rows
+        .iter()
+        .enumerate()
+        .map(|(idx, row)| {
+            format!(
+                "<vector id=\"{idx:02}\">{}</vector>",
+                row.iter()
+                    .map(char::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+        })
+        .collect::<String>();
+    let xml = format!(
+        "<database type=\"LOGIC\"><manufacturer name=\"Editor\"><ic name=\"{}\" type=\"5\" voltage=\"{}\" pins=\"{}\">{}</ic></manufacturer></database>",
+        xml_escape_attr(ic_name),
+        xml_escape_attr(&input.voltage),
+        input.pins,
+        vector_xml
+    );
+
+    let state_clone = (*state).clone();
+    if !state_clone.try_acquire() {
+        return Err("Another operation is already running".into());
+    }
+
+    let state_task = state_clone.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut handle = state_task.take_handle()?;
+        let result = (|| {
+            let device = parse_logic_device_xml(&xml, ic_name, handle.info.model)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "internal error: ephemeral logic entry did not parse".to_string())?;
+            handle
+                .begin_transaction(std::sync::Arc::new(device))
+                .map_err(|e| e.to_string())?;
+            let test_result = logic_ic_test(&mut handle).map_err(|e| e.to_string())?;
+            Ok::<LogicTestResultDto, String>(LogicTestResultDto {
+                pinCount: test_result.pin_count,
+                vectorCount: test_result.vector_count,
+                vectors: test_result.vectors,
+                step1: test_result.step1,
+                step2: test_result.step2,
+                errors: test_result.errors,
+                pass: test_result.pass,
+            })
+        })();
+
+        let _ = handle.end_transaction();
+        let _ = state_task.store_handle(handle);
+        if let Err(ref e) = result {
+            handle_usb_error(&state_task, e);
+        }
+        result
+    })
+    .await;
+
+    state_clone.release();
+
+    match result {
+        Ok(Ok(dto)) => Ok(dto),
+        Ok(Err(e)) => Err(e),
+        Err(e) => Err(format!("Task panicked: {}", e)),
+    }
+}
+
 // ── Logic IC identify (auto-find) ───────────────────────────────────────────
 
 #[derive(Serialize)]
@@ -4004,7 +4142,7 @@ pub async fn clone_custom_chip_entry(
 
     state_after.load_device_names().map_err(|e| e.to_string())?;
     state_after.set_device(None).map_err(|e| e.to_string())?;
-    Ok(custom_write_result(plan, &path, backup))
+    Ok(custom_write_result(plan, &path, backup, "infoic"))
 }
 
 /// Update an existing logical custom `infoic` entry across all its sections.
@@ -4041,7 +4179,7 @@ pub async fn update_custom_chip_entry(
 
     state_after.load_device_names().map_err(|e| e.to_string())?;
     state_after.set_device(None).map_err(|e| e.to_string())?;
-    Ok(custom_write_result(plan, &path, backup))
+    Ok(custom_write_result(plan, &path, backup, "infoic"))
 }
 
 /// Rank logic donor candidates for the custom-entry donor picker.
@@ -4075,6 +4213,40 @@ pub async fn rank_logic_chip_donors(
                 })
                 .collect(),
         )
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {e}"))?
+}
+
+#[derive(Serialize)]
+pub struct LogicDonorDetailsDto {
+    name: String,
+    group: String,
+    voltage: String,
+    pins: usize,
+    note: Option<String>,
+    vectors: Vec<String>,
+}
+
+/// Fetch a logic donor's editable metadata and vector table for the M8
+/// clone-then-edit workflow. This is read-only and never touches overlays.
+#[tauri::command]
+pub async fn get_logic_chip_donor_details(
+    donorName: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<LogicDonorDetailsDto, String> {
+    let db = get_db_paths(&state)?;
+    tokio::task::spawn_blocking(move || {
+        let base = load_logicic_base_text(&db)?;
+        let details = minipro_core::overlay::logic_donor_details(&base, &donorName)?;
+        Ok(LogicDonorDetailsDto {
+            name: details.name,
+            group: details.group,
+            voltage: details.voltage,
+            pins: details.pins,
+            note: details.note,
+            vectors: vector_rows_wire(&details.rows),
+        })
     })
     .await
     .map_err(|e| format!("Task panicked: {e}"))?
@@ -4155,7 +4327,7 @@ pub async fn create_logic_chip_entry(
 
     state_after.load_device_names().map_err(|e| e.to_string())?;
     state_after.set_device(None).map_err(|e| e.to_string())?;
-    Ok(custom_write_result(plan, &path, backup))
+    Ok(custom_write_result(plan, &path, backup, "logicic"))
 }
 
 /// Clone a logic database entry — vectors copy verbatim, for the
@@ -4176,11 +4348,15 @@ pub async fn clone_logic_chip_entry(
             .map_err(|e| e.to_string())?;
         let base = load_logicic_base_text(&db)?;
         let (path, overlay) = read_custom_logicic_overlay()?;
+        let vectors = input.vectors.as_deref().map(parse_vector_input);
         let spec = minipro_core::overlay::LogicCloneSpec {
             donor: input.donor_name,
             group: input.group,
             name: input.name,
             note: input.note,
+            voltage: input.voltage,
+            pins: input.pins,
+            vectors,
         };
         let plan = minipro_core::overlay::prepare_clone_logic(&base, &overlay, &spec)?;
         let backup = persist_overlay_plan(&path, &overlay, &plan.text)?;
@@ -4191,7 +4367,7 @@ pub async fn clone_logic_chip_entry(
 
     state_after.load_device_names().map_err(|e| e.to_string())?;
     state_after.set_device(None).map_err(|e| e.to_string())?;
-    Ok(custom_write_result(plan, &path, backup))
+    Ok(custom_write_result(plan, &path, backup, "logicic"))
 }
 
 /// Update an existing custom logic entry — vectors replace wholesale.
@@ -4222,7 +4398,7 @@ pub async fn update_logic_chip_entry(
 
     state_after.load_device_names().map_err(|e| e.to_string())?;
     state_after.set_device(None).map_err(|e| e.to_string())?;
-    Ok(custom_write_result(plan, &path, backup))
+    Ok(custom_write_result(plan, &path, backup, "logicic"))
 }
 
 /// Delete every entry belonging to a logical custom device. `database`
@@ -4234,6 +4410,8 @@ pub async fn delete_custom_chip_entry(
     database: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<CustomChipWriteResultDto, String> {
+    let database_kind = database.as_deref().unwrap_or("infoic").to_string();
+    let result_kind = database_kind.clone();
     let state_after = (*state).clone();
     let state_write = state_after.clone();
     let (plan, path, backup) = tokio::task::spawn_blocking(move || {
@@ -4241,7 +4419,7 @@ pub async fn delete_custom_chip_entry(
             .custom_overlay_lock
             .lock()
             .map_err(|e| e.to_string())?;
-        let (path, overlay) = read_custom_overlay_for(database.as_deref().unwrap_or("infoic"))?;
+        let (path, overlay) = read_custom_overlay_for(&database_kind)?;
         let plan = minipro_core::overlay::prepare_delete(&overlay, &name)?;
         let backup = persist_overlay_plan(&path, &overlay, &plan.text)?;
         Ok::<_, String>((plan, path, backup))
@@ -4251,7 +4429,7 @@ pub async fn delete_custom_chip_entry(
 
     state_after.load_device_names().map_err(|e| e.to_string())?;
     state_after.set_device(None).map_err(|e| e.to_string())?;
-    Ok(custom_write_result(plan, &path, backup))
+    Ok(custom_write_result(plan, &path, backup, &result_kind))
 }
 
 // ── Custom entry import/export sharing ──────────────────────────────────────
@@ -4300,19 +4478,34 @@ pub async fn export_custom_entries(
             })
             .collect::<Result<_, _>>()?;
 
-        for name in &names {
+        for selection in &names {
+            // The GUI prefixes selections with their overlay kind plus ASCII
+            // unit separator. Memory and logic overlays are independent
+            // namespaces, so a bare name is not enough to know which entry a
+            // ticked sidebar row refers to. Bare names retain the older
+            // match-either behavior for API compatibility.
+            let (wanted_kind, name) = match selection.split_once('\u{1f}') {
+                Some(("infoic", name)) => (Some("infoic"), name),
+                Some(("logicic", name)) => (Some("logicic"), name),
+                Some((other, _)) => return Err(format!("unknown overlay database kind '{other}'")),
+                None => (None, selection.as_str()),
+            };
             let mut found = false;
-            for (idx, (text, _)) in overlays.iter().enumerate() {
+            for (idx, (text, is_logic)) in overlays.iter().enumerate() {
+                let kind = if *is_logic { "logicic" } else { "infoic" };
+                if wanted_kind.is_some_and(|wanted| wanted != kind) {
+                    continue;
+                }
                 if minipro_core::overlay::list_entries(text)
                     .iter()
                     .any(|e| e.name.eq_ignore_ascii_case(name))
                 {
-                    by_kind[idx].1.push(name.clone());
+                    by_kind[idx].1.push(name.to_string());
                     found = true;
                 }
             }
             if !found {
-                missing.push(name.clone());
+                missing.push(name.to_string());
             }
         }
         if !missing.is_empty() {

@@ -251,12 +251,13 @@ gui/
         HexViewer.svelte         — hex dump with offset/hex/ascii, save/open/clear, in-place editing, smart diff (Compare button)
         TerminalLog.svelte       — scrollable log panel with copy/clear
         DeviceSelector.svelte    — search + paginated IC list, custom-entry badges/entry points (syncs from external selection via $effect)
-        CustomChipEditor.svelte  — modal custom-chip clone/update/delete editor; all XML mutation stays behind Tauri commands
+        CustomChipEditor.svelte  — unified Custom Device Entries modal (memory clone/update/delete + logic vector create/edit/copy/delete); all XML mutation stays behind Tauri commands
         DiagnosticsPanel.svelte  — overcurrent, calibration, hardware check, firmware update, pin test, chip health check (collapsible; actions render as borderless menu rows via the shared `actionClass` string)
         ZifSocketDiagram.svelte  — ZIF socket placement diagram (right sidebar, below terminal log; shown when icspMode is "zif"); highlights bad pins in red with "PIN N" labels when pin test results are active, good occupied pins in green on pass
         IcspConnectorDiagram.svelte — ICSP connector diagram (right sidebar; shown when icspMode is "icsp" or "icsp_no_vcc"); renders pin numbering plus per-class signal wiring when a verified table exists
         FuseBitDecoder.svelte   — AVR fuse bit decoder (8-bit grid with named fields, shown in config panel when fuseBitDefs store is non-null)
         LogicTestGrid.svelte    — zoomable color-coded logic test result grid (Ctrl+Scroll zoom, copy-to-clipboard TSV)
+        LogicVectorEditor.svelte — editable logic vector grid with pin-role panel, keyboard/paste bulk entry, row/column operations, and test-before-save
         IdentifyResults.svelte  — logic IC identify results table (passing matches only, Select/favorite/deselect buttons)
         SettingsPanel.svelte     — theme, defaults, layout reset, custom database directory picker
         ProgressPanel.svelte     — operation progress + cancel
@@ -273,7 +274,7 @@ gui/
 ```
 
 
-## Custom chip editor
+## Custom device entry editor
 
 `CustomChipEditor.svelte` is a modal owned by `DeviceSelector`, not a
 permanent tab. Entry points: the `+ Custom` button, the empty-search action,
@@ -294,6 +295,39 @@ means preserve, while an empty string means clear. The form prepopulates the
 existing values, so blank user input intentionally sends empty strings in
 update mode. Clone mode sends null for blank fields and core defaults the
 chip ID to zero.
+
+The same modal now branches by `entryKind`. Memory entries keep the donor +
+section + parameter-override form. Logic entries replace those memory-only
+controls with voltage/pin-count metadata and `LogicVectorEditor.svelte`.
+The donor picker is unified across both databases; logic hits self-tag by
+carrying a `LOGIC` section in `CustomDonor.sections`. Selecting a logic
+donor is asynchronous (`get_logic_chip_donor_details`) because the ranked
+row does not carry vectors. Scratch logic creation is valid and primary:
+no donor is required when the entry-kind segment is Logic test vectors.
+
+Sidebar grouping must key logical entries by database kind + name. Memory
+and logic overlays are independent namespaces: the same name may legitimately
+exist in both, and merging those rows would make one kind uneditable. Export
+selection carries the same kind prefix across IPC (an internal ASCII unit
+separator encoding); a bare name would export same-named entries from both
+overlays even when only one sidebar row was ticked.
+
+Vector editor invariants:
+
+- Pin roles are editing guidance only, never persisted. Infer them from
+  vector symbols when loading donor/custom rows, but keep `mixed` as the
+  legitimate vendor-shaped input+output column escape hatch.
+- Rows are `string[][]` in the editor and convert only at the invoke
+  boundary (`vectorRowsToWire` / `parseVectorRow`). Pasting accepts TSV,
+  CSV, whitespace rows, contiguous symbol runs, and the editor's own copied
+  header/vector-number column.
+- `testLogicVectors` invokes `test_logic_vectors`, not `do_logic_test` —
+  the former builds an ephemeral in-memory device so users can test unsaved
+  rows without selecting or saving a database entry.
+- Duplicating an existing custom logic entry keeps the loaded rows and
+  switches to clone mode with no donor; save then uses scratch create. Do
+  not silently convert that into a donor clone — the copy must preserve the
+  exact loaded custom rows and must not inherit donor provenance.
 
 Custom provenance badges are zero-width in the results list: custom names
 use a theme-aware emerald accent, deliberate overrides use amber, and the

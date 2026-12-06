@@ -227,17 +227,18 @@ open the ICSP section. No chip seating or operations involved.
 
 ### `custom_chip_entries.png` (1120×780)
 
-GUI Custom Chip Entries editor modal, light theme, region capture of the
-full modal including the footer — the labeled (`Overlay file:`),
-home-abbreviated overlay path (`~\...`) and folder button are safe to
-publish by design. Scene:
-`M27C128A@DIP28` cloned from donor `AM27C128@DIP28` (the XGecu-manual
-second-source example), manufacturer corrected to `SGS-THOMSON`, expected
-chip ID `0x200A` (renders normalized as `0x0000200a`), both INFOIC2PLUS
-and INFOICT76 family boxes checked, entry selected in the sidebar so the
-detail form shows — including the chip-ID input row with its Read ID
-button (enabled in edit mode, so capture in edit rather than clone mode).
-No hardware interaction needed — the editor is pure database UI — but
-keep a programmer connected (or simulated) so donor search is
-section-aware. Entries persist in the user profile, so the scene
-survives across sessions once created.
+GUI Custom Device Entries editor modal, light theme, region capture of the
+full modal including the footer. The labeled memory/logic overlay paths
+are home-abbreviated (`~\...`) and safe to publish by design; verify that
+neither expands to a raw machine path in the capture. The filename retains
+the pre-M8 `custom_chip_entries` name for link stability even though the
+modal is now device-unified. Scene: a custom logic-vector entry cloned
+from the built-in `7400` donor (for example `ZZT7400-RELAXED`), selected
+in the sidebar so the vector editor is visible — populated 14-pin vector
+rows, inferred pin roles in the DIP pin-definition panel, and the row /
+column operation toolbars. Use a small logic-vector edit such as one
+output cell relaxed to `X` so the clone-relax workflow is visually
+legible. No hardware interaction is needed — the editor and grid are pure
+database UI — but keep a programmer connected when convenient so the
+test-on-inserted-chip button is enabled. Entries persist in the user
+profile, so the scene survives across sessions once created.

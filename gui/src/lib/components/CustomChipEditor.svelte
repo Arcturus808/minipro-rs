@@ -12,15 +12,27 @@
     listManufacturerSuggestions,
     openCustomOverlayDir,
     previewCustomImport,
-    rankCustomDonors,
+    rankUnifiedDonors,
     updateCustomChip,
     validateCustomChip,
+    createLogicChip,
+    cloneLogicChip,
+    donorIsLogic,
+    getLogicChipDonorDetails,
+    inferLogicPinTypes,
+    parseVectorRow,
+    parseVectorRowsFromSpan,
+    spanAttr,
+    updateLogicChip,
+    validLogicSymbolForRole,
+    vectorRowsToWire,
     type CustomDonor,
     type CustomEntry,
     type CustomImportPreview,
     type ChipFormInput,
   } from "../customChips";
   import { confirmDialog, pickOpenFile, pickSaveFile } from "../file-dialog";
+  import LogicVectorEditor from "./LogicVectorEditor.svelte";
 
   let {
     initialName = "",
@@ -70,9 +82,16 @@
   let fileWarnings = $state<string[]>([]);
   let groupSuggestions = $state<string[]>([]);
   let overlayPath = $state<string | null>(null);
+  let logicOverlayPath = $state<string | null>(null);
   let donors = $state<CustomDonor[]>([]);
   let donorQuery = $state("");
   let donor = $state<CustomDonor | null>(null);
+  let entryKind = $state<"memory" | "logic">("memory");
+  let logicVoltage = $state("5V");
+  let logicPins = $state(14);
+  let logicRows = $state<string[][]>([]);
+  let logicPinTypes = $state<string[]>([]);
+  let logicDonorLoading = $state(false);
   let name = $state("");
   let group = $state("");
   let chipId = $state("");
@@ -145,14 +164,37 @@
     !saving &&
       name.trim().length > 0 &&
       group.trim().length > 0 &&
-      sections.length > 0 &&
-      (mode === "update" || donor !== null),
+      (entryKind === "logic"
+        ? logicRows.length > 0 && logicPins >= 4 && logicPins <= 64
+        : sections.length > 0 && (mode === "update" || donor !== null)),
   );
+
+  function blankLogicRows(pinCount = logicPins, count = 4): string[][] {
+    return Array.from({ length: count }, () => Array.from({ length: pinCount }, () => "X"));
+  }
+
+  function resetLogicForm(pinCount = 14) {
+    logicVoltage = "5V";
+    logicPins = pinCount;
+    logicRows = blankLogicRows(pinCount);
+    logicPinTypes = Array.from({ length: pinCount }, () => "mixed");
+  }
+
+  function setEntryKind(kind: "memory" | "logic") {
+    if (mode === "update" || entryKind === kind) return;
+    entryKind = kind;
+    donor = null;
+    errors = [];
+    warnings = [];
+    if (kind === "logic" && logicRows.length === 0) resetLogicForm();
+  }
 
   function resetClone(query = "") {
     mode = "clone";
     originalName = "";
     donor = null;
+    entryKind = "memory";
+    resetLogicForm();
     donorQuery = query;
     name = query;
     group = "";
@@ -173,6 +215,7 @@
     entries = result.entries;
     fileWarnings = result.warnings;
     overlayPath = result.infoic_path;
+    logicOverlayPath = result.logicic_path;
     groupSuggestions = suggestions;
   }
 
@@ -186,7 +229,7 @@
     }
     donorLoading = true;
     try {
-      const ranked = await rankCustomDonors(q, 10);
+      const ranked = await rankUnifiedDonors(q, 12);
       if (seq !== donorRequestSeq || q !== donorQuery.trim()) return;
       donors = ranked;
     } catch (e) {
@@ -196,14 +239,33 @@
     }
   }
 
-  function chooseDonor(d: CustomDonor) {
+  async function chooseDonor(d: CustomDonor) {
     donor = d;
     donorQuery = d.name;
     if (!group.trim()) group = d.manufacturer;
-    const available = d.sections.map((s) => s.section);
-    sections = sections.filter((s) => available.includes(s));
-    if (sections.length === 0 && available.length > 0) sections = [available[0]];
     errors = [];
+    if (!donorIsLogic(d)) {
+      entryKind = "memory";
+      const available = d.sections.map((s) => s.section);
+      sections = sections.filter((s) => available.includes(s));
+      if (sections.length === 0 && available.length > 0) sections = [available[0]];
+      return;
+    }
+    entryKind = "logic";
+    sections = [];
+    logicDonorLoading = true;
+    try {
+      const details = await getLogicChipDonorDetails(d.name);
+      logicVoltage = details.voltage;
+      logicPins = details.pins;
+      logicRows = details.vectors.map(parseVectorRow);
+      if (logicRows.length === 0) logicRows = blankLogicRows(details.pins);
+      logicPinTypes = inferLogicPinTypes(logicRows, details.pins);
+    } catch (e) {
+      errors = [String(e)];
+    } finally {
+      logicDonorLoading = false;
+    }
   }
 
   function overridesFromSpans(rows: CustomEntry[]): Record<string, string> {
@@ -220,6 +282,14 @@
     return out;
   }
 
+  function logicalEntryIsLogic(entry: LogicalEntry): boolean {
+    return entry.rows.some((row) => row.database === "logicic");
+  }
+
+  function logicalEntryAliases(entry: LogicalEntry): string[] {
+    return [...new Set(entry.rows.flatMap((row) => (spanAttr(row.span, "name") ?? row.name).split(",").map((alias) => alias.trim().toLowerCase())))];
+  }
+
   function selectLogical(entry: LogicalEntry) {
     mode = "update";
     originalName = entry.name;
@@ -229,8 +299,20 @@
     note = entry.note;
     donorQuery = entry.donor;
     donor = null;
-    sections = entry.sections.filter((s) => CUSTOM_SECTIONS.includes(s as any));
-    overrides = overridesFromSpans(entry.rows);
+    const logicRow = logicalEntryIsLogic(entry) ? entry.rows.find((row) => row.database === "logicic") : undefined;
+    entryKind = logicRow ? "logic" : "memory";
+    if (logicRow) {
+      sections = [];
+      overrides = {};
+      logicVoltage = spanAttr(logicRow.span, "voltage") || "5V";
+      logicPins = parseInt(spanAttr(logicRow.span, "pins") || "14", 10) || 14;
+      logicRows = parseVectorRowsFromSpan(logicRow.span);
+      if (logicRows.length === 0) logicRows = blankLogicRows(logicPins);
+      logicPinTypes = inferLogicPinTypes(logicRows, logicPins);
+    } else {
+      sections = entry.sections.filter((s) => CUSTOM_SECTIONS.includes(s as any));
+      overrides = overridesFromSpans(entry.rows);
+    }
     errors = [];
     warnings = [];
     status = "";
@@ -252,8 +334,41 @@
     };
   }
 
+  function logicInput() {
+    return {
+      group: group.trim(),
+      name: name.trim(),
+      voltage: logicVoltage.trim() || "5V",
+      pins: logicPins,
+      note: note.trim() ? note.trim() : mode === "update" ? "" : null,
+      vectors: vectorRowsToWire(logicRows),
+    };
+  }
+
+  function validateLogicNow(): boolean {
+    errors = [];
+    warnings = [];
+    if (!logicPins || logicPins < 4 || logicPins > 64) errors.push("Pin count must be between 4 and 64.");
+    if (!["1.8V", "2.5V", "3.3V", "5V"].includes(logicVoltage.trim())) errors.push("Logic test voltage must be one of 1.8V, 2.5V, 3.3V, or 5V.");
+    if (logicRows.length === 0) errors.push("At least one vector row is required.");
+    if (logicRows.some((row) => row.length !== logicPins)) errors.push("Every vector row must match the entry pin count.");
+    for (let c = 0; c < logicPins; c++) {
+      const syms = logicRows.map((row) => (row[c] ?? "").toUpperCase());
+      if (syms.some((x) => !"01LHCXZGV".includes(x) || x.length !== 1)) errors.push(`Pin ${c + 1}: vector symbols must be one of 0 1 L H C X Z G V.`);
+      if (syms.some((x) => !validLogicSymbolForRole(logicPinTypes[c], x))) errors.push(`Pin ${c + 1}: one or more cells conflict with its selected pin role.`);
+      if (syms.includes("G") && syms.some((x) => x !== "G" && x !== "X")) errors.push(`Pin ${c + 1}: GND columns cannot mix G with other symbols.`);
+      if (syms.includes("V") && syms.some((x) => x !== "V" && x !== "X")) errors.push(`Pin ${c + 1}: VCC columns cannot mix V with other symbols.`);
+    }
+    const flat = logicRows.flat().map((x) => x.toUpperCase());
+    if (!flat.includes("G")) warnings.push("No G pin appears in the vector data.");
+    if (!flat.includes("V")) warnings.push("No VCC pin appears in the vector data.");
+    return errors.length === 0;
+  }
+
   async function validateNow(silent = true): Promise<boolean> {
-    if (!name.trim() || !group.trim() || sections.length === 0) return false;
+    if (!name.trim() || !group.trim()) return false;
+    if (entryKind === "logic") return validateLogicNow();
+    if (sections.length === 0) return false;
     if (mode === "clone" && !donor) return false;
     validating = true;
     try {
@@ -300,6 +415,22 @@
         if (errors.length === 0) errors = ["Fix the highlighted form errors before saving."];
         return;
       }
+      if (entryKind === "logic") {
+        const input = logicInput();
+        const result =
+          mode === "clone"
+            ? donor
+              ? await cloneLogicChip({ donorName: donor.name, ...input })
+              : await createLogicChip(input)
+            : await updateLogicChip(originalName, input);
+        mode = "update";
+        originalName = result.entries[0]?.name ?? input.name;
+        warnings = result.warnings;
+        status = `Saved '${input.group} :: ${input.name}' (${result.entries.length} logic entr${result.entries.length === 1 ? "y" : "ies"} written).`;
+        await deselectDevice();
+        await loadEntries();
+        return;
+      }
       const input = formInput();
       const result = mode === "clone"
         ? await cloneCustomChip(input)
@@ -319,6 +450,19 @@
     }
   }
 
+  function duplicateLogicEntry() {
+    if (mode !== "update" || entryKind !== "logic") return;
+    const primary = name.split(",")[0]?.trim() || name.trim();
+    mode = "clone";
+    originalName = "";
+    donor = null;
+    donorQuery = "";
+    name = `${primary}-COPY`;
+    errors = [];
+    warnings = [];
+    status = "Duplicating the loaded logic entry — edit the name, then Create entry.";
+  }
+
   async function removeEntry() {
     const confirmed = await confirmDialog(
       "Delete custom entry",
@@ -328,9 +472,9 @@
     saving = true;
     errors = [];
     try {
-      const result = await deleteCustomChip(originalName);
+      const result = await deleteCustomChip(originalName, entryKind === "logic" ? "logicic" : "infoic");
       warnings = result.warnings;
-      const message = `Deleted ${result.removed} section entr${result.removed === 1 ? "y" : "ies"}`;
+      const message = `Deleted ${result.removed} entr${result.removed === 1 ? "y" : "ies"}`;
       await deselectDevice();
       await loadEntries();
       resetClone(name);
@@ -401,9 +545,11 @@
     errors = [];
     status = "";
     try {
+      // Unit-separator prefixes keep the memory and logic namespaces distinct:
+      // both overlays may legitimately contain the same device name.
       const names = logicalEntries
         .filter((e) => exportSelection.has(`${e.database}:${e.name.toLowerCase()}`))
-        .map((e) => e.name);
+        .map((e) => `${e.database}\u001f${e.name}`);
       const deduped = [...new Set(names)];
       const result = await exportCustomEntries(deduped, path);
       status = `Exported ${result.exported.length} entr${result.exported.length === 1 ? "y" : "ies"} to ${result.files.join(" and ")}`;
@@ -492,7 +638,7 @@
 
   let validateTimer: ReturnType<typeof setTimeout> | null = null;
   $effect(() => {
-    void name; void group; void chipId; void note; void sections; void overrides; void donor;
+    void name; void group; void chipId; void note; void sections; void overrides; void donor; void entryKind; void logicRows; void logicPins; void logicVoltage; void logicPinTypes;
     if (validateTimer) clearTimeout(validateTimer);
     validateTimer = setTimeout(() => void validateNow(), 700);
     return () => { if (validateTimer) clearTimeout(validateTimer); };
@@ -506,6 +652,11 @@
     }
     try {
       await loadEntries();
+      if (initialName) {
+        const wanted = initialName.trim().toLowerCase();
+        const existing = logicalEntries.find((entry) => logicalEntryAliases(entry).includes(wanted));
+        if (existing) selectLogical(existing);
+      }
       await rankDonors();
     } catch (e) {
       errors = [String(e)];
@@ -516,14 +667,14 @@
 </script>
 
 <div class="custom-modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-  <div class="custom-modal" role="dialog" aria-modal="true" aria-label="Custom chip editor">
+  <div class="custom-modal" role="dialog" aria-modal="true" aria-label="Custom device entry editor">
     <div class="flex items-center justify-between px-4 py-3 border-b border-surface-200-800">
       <div>
-        <h2 class="text-base font-semibold">Custom Chip Entries</h2>
-        <p class="text-xs opacity-60">Add a chip variant that uses the same programming and pinout as a supported device</p>
+        <h2 class="text-base font-semibold">Custom Device Entries</h2>
+        <p class="text-xs opacity-60">Create memory chip variants or custom logic test-vector entries</p>
       </div>
       <div class="flex items-center gap-2">
-        <button class="btn preset-tonal text-xs px-2 py-1" onclick={() => showHelp = true} title="Custom chip help">?</button>
+        <button class="btn preset-tonal text-xs px-2 py-1" onclick={() => showHelp = true} title="Custom device entry help">?</button>
         <button class="text-lg opacity-60 hover:opacity-100 px-2" onclick={onClose} title="Close">✕</button>
       </div>
     </div>
@@ -555,37 +706,39 @@
                   title="Select for export"
                 />
                 <button
-                  class="entry-row {mode === 'update' && originalName === entry.name ? 'entry-row-active' : ''}"
+                  class="entry-row {mode === 'update' && originalName === entry.name && (entryKind === 'logic') === logicalEntryIsLogic(entry) ? 'entry-row-active' : ''}"
                   onclick={() => selectLogical(entry)}
-                  disabled={entry.database !== 'infoic'}
-                  title={entry.database !== 'infoic' ? 'Logic vector entries are read-only in this editor' : 'Edit entry'}
+                  title="Edit entry"
                 >
                   <span class="font-mono text-xs font-semibold truncate">{entry.name}</span>
-                  <span class="text-[11px] opacity-70 truncate">{entry.group} · {entry.sections.length} section{entry.sections.length === 1 ? '' : 's'}{entry.database !== 'infoic' ? ' · logic' : ''}</span>
+                  <span class="text-[11px] opacity-70 truncate">{entry.group} · {entry.database !== 'infoic' ? 'logic vectors' : `${entry.sections.length} programmer section${entry.sections.length === 1 ? '' : 's'}`}</span>
                 </button>
               </div>
             {/each}
           {/if}
-          {#if overlayPath}
-            <div class="mt-auto pt-3 text-[11px] opacity-60 flex items-center gap-1.5">
-              <span class="shrink-0">Overlay file:</span>
-              <span class="break-all flex-1">{overlayPath}</span>
-              <button
-                class="shrink-0 opacity-70 hover:opacity-100 transition-opacity"
-                onclick={() => openCustomOverlayDir()}
-                title="Open overlay folder"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z" />
-                </svg>
-              </button>
+          {#if overlayPath || logicOverlayPath}
+            <div class="mt-auto pt-3 text-[11px] opacity-60">
+              <div class="flex items-center gap-1.5">
+                <span class="shrink-0 font-semibold">Overlay files</span>
+                <button
+                  class="ml-auto shrink-0 opacity-70 hover:opacity-100 transition-opacity"
+                  onclick={() => openCustomOverlayDir()}
+                  title="Open overlay folder"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z" />
+                  </svg>
+                </button>
+              </div>
+              {#if overlayPath}<div class="break-all mt-1"><span class="font-semibold">Memory:</span> {overlayPath}</div>{/if}
+              {#if logicOverlayPath}<div class="break-all mt-1"><span class="font-semibold">Logic:</span> {logicOverlayPath}</div>{/if}
             </div>
           {/if}
         </aside>
 
         <main class="editor-main">
           {#if importPreview}
-            <div class="text-sm font-semibold">Import preview — {importPath.split(/[\\/]/).pop()}</div>
+            <div class="text-sm font-semibold">Import preview ({importPreview.database}) — {importPath.split(/[\\/]/).pop()}</div>
             <p class="text-[13px] opacity-75 mt-1 leading-relaxed">
               Entries with errors cannot be imported. Untick any entries you do not want —
               imported entries appear in the list on the left alongside any you created yourself.
@@ -628,9 +781,18 @@
             <div class="notice caution">{#each fileWarnings as w}<div>{w}</div>{/each}</div>
           {/if}
 
+          {#if mode === 'clone'}
+            <div class="flex items-center gap-2 mb-3 text-xs">
+              <span class="font-semibold">Entry type</span>
+              <div class="flex gap-1" role="group" aria-label="Custom entry type">
+                <button type="button" class="btn {entryKind === 'memory' ? 'preset-tonal-primary' : 'preset-tonal'} text-xs px-3 py-1" onclick={() => setEntryKind('memory')}>Memory device</button>
+                <button type="button" class="btn {entryKind === 'logic' ? 'preset-tonal-primary' : 'preset-tonal'} text-xs px-3 py-1" onclick={() => setEntryKind('logic')}>Logic test vectors</button>
+              </div>
+            </div>
+          {/if}
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <label class="field md:col-span-2">
-              <span>Existing device to copy</span>
+              <span>Existing device to copy{entryKind === 'logic' ? ' (optional)' : ''}</span>
               <input
                 value={donorQuery}
                 disabled={mode === 'update'}
@@ -640,7 +802,7 @@
                   if (donor && donor.name !== donorQuery.trim()) donor = null;
                 }}
               />
-              {#if mode === 'update'}<small>The source device is fixed after creation.</small>{/if}
+              {#if mode === 'update'}<small>The source device is fixed after creation.</small>{:else if entryKind === 'logic'}<small>Logic entries may also be created from scratch; donor vectors provide a useful starting point.</small>{/if}
             </label>
 
             {#if mode === 'clone'}
@@ -651,8 +813,9 @@
                     {@const queryBase = query.split('@')[0]}
                     {@const donorName = d.name.toUpperCase()}
                     {@const donorBase = donorName.split('@')[0]}
-                    <button class="donor-row {donor?.name === d.name ? 'donor-active' : ''}" onclick={() => chooseDonor(d)}>
+                    <button class="donor-row {donor?.name === d.name ? 'donor-active' : ''}" onclick={() => void chooseDonor(d)}>
                       <span class="font-mono text-xs font-semibold">{d.name}</span>
+                      {#if donorIsLogic(d)}<span class="donor-badge donor-badge-logic">logic vectors</span>{/if}
                       {#if donorName === query}
                         <span class="donor-badge">exact name</span>
                       {:else if donorBase === queryBase}
@@ -667,7 +830,7 @@
                 {:else if donorLoading}
                   <div class="donor-empty">Finding similar devices…</div>
                 {:else}
-                  <div class="donor-empty">No similar supported device found. The firmware may not support this chip class.</div>
+                  <div class="donor-empty">No similar supported device found. Memory entries require a donor; logic vector entries can still be created from scratch.</div>
                 {/if}
               </div>
             {/if}
@@ -686,6 +849,7 @@
                 {/each}
               </datalist>
             </label>
+            {#if entryKind === 'memory'}
             <label class="field">
               <span>Expected chip ID</span>
               <div class="flex items-center gap-2">
@@ -696,12 +860,29 @@
               </div>
               <small>Hex, 0x prefix optional. Blank saves zero.</small>
             </label>
+            {/if}
+            {#if entryKind === 'logic'}
+              <label class="field">
+                <span>Test voltage</span>
+                <select bind:value={logicVoltage}>
+                  <option value="1.8V">1.8V</option>
+                  <option value="2.5V">2.5V</option>
+                  <option value="3.3V">3.3V</option>
+                  <option value="5V">5V</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Pin count</span>
+                <input type="number" min="4" max="64" bind:value={logicPins} />
+              </label>
+            {/if}
             <label class="field">
               <span>Note</span>
               <input bind:value={note} placeholder="Second-source part, board reference…" />
             </label>
           </div>
 
+          {#if entryKind === 'memory'}
           <div class="mt-3">
             <div class="text-xs font-semibold mb-1">Supported programmer families</div>
             <div class="flex flex-wrap gap-3">
@@ -715,7 +896,9 @@
             </div>
           </div>
 
-          {#if donor}
+          {/if}
+
+          {#if donor && entryKind === 'memory'}
             <div class="notice info">
               Selected device summary: {capacityText}, {primarySection?.pin_count ?? "?"} pins, {voltageText},
               protocol 0x{(primarySection?.protocol_id ?? 0).toString(16)},
@@ -724,6 +907,18 @@
             </div>
           {/if}
 
+          {#if donor && entryKind === 'logic'}
+            <div class="notice info">
+              Logic donor selected: {logicPins} pins at {logicVoltage}, {logicRows.length} vector row{logicRows.length === 1 ? "" : "s"} loaded for editing. Change any output cells to X to relax implementation-specific measurements.
+            </div>
+          {/if}
+
+          {#if entryKind === 'logic'}
+            {#if logicDonorLoading}
+              <div class="notice info">Loading donor vectors…</div>
+            {/if}
+            <LogicVectorEditor bind:rows={logicRows} bind:pinTypes={logicPinTypes} pins={logicPins} voltage={logicVoltage} disabled={saving} />
+          {:else}
           <div class="mt-3 border border-surface-200-800 rounded">
             <button class="w-full text-left px-3 py-2 text-xs font-semibold" onclick={() => showAdvanced = !showAdvanced}>
               {showAdvanced ? "▾" : "▸"} Parameter overrides <span class="font-normal opacity-60">(empty fields {mode === "update" ? "keep their current values" : "copy from the selected device"})</span>
@@ -747,6 +942,7 @@
               </div>
             {/if}
           </div>
+          {/if}
 
           {#if errors.length > 0}
             <div class="notice error">{#each errors as e}<div>{e}</div>{/each}</div>
@@ -763,6 +959,11 @@
               {saving ? "Saving…" : validating ? "Validating…" : mode === 'clone' ? "Create entry" : "Save changes"}
             </button>
             {#if mode === 'update'}
+              {#if entryKind === 'logic'}
+                <button class="btn preset-tonal text-sm px-3 py-2" disabled={saving} onclick={duplicateLogicEntry}>
+                  Copy entry
+                </button>
+              {/if}
               <button class="btn preset-tonal-error text-sm px-3 py-2" disabled={saving} onclick={removeEntry}>
                 Delete entry
               </button>
@@ -778,16 +979,16 @@
       <div class="help-backdrop" onclick={(e) => { if (e.target === e.currentTarget) showHelp = false; }} role="presentation">
         <div class="help-modal">
           <div class="flex justify-between items-center mb-3">
-            <h3 class="font-semibold">About custom chip entries</h3>
+            <h3 class="font-semibold">About custom device entries</h3>
             <button onclick={() => showHelp = false} class="opacity-60 hover:opacity-100">✕</button>
           </div>
           <div class="space-y-3 text-xs leading-relaxed opacity-85">
-            <p>Custom chip entries are records in the device database for chip variants that use the same programming method and pinout as an existing supported device. They cannot make the programmer support a different chip family; the required programming method and pin routing must already exist in its firmware or FPGA bitstream.</p>
-            <p><strong>Choose the closest supported device.</strong> Suggestions are ordered by name, memory family, capacity, and package similarity — not by compatibility confidence. “Exact name” only means the built-in database alias matches your text. Package, pin count, memory class, and capacity should match. The editor copies programming settings, pin routing, package flags, and other device attributes unchanged.</p>
-            <p><strong>Test before relying on an entry.</strong> Start with the expected chip ID set to zero, perform a careful program/read test, then record the real chip ID. A zero chip ID prevents an unedited copy from passing an ID check against the wrong silicon.</p>
-            <p><strong>Using an existing name creates an override.</strong> If a custom entry uses the same name or alias as a built-in device, the custom version takes precedence; the built-in device remains unchanged underneath. This is useful for correcting a built-in entry that has wrong parameters, such as a bad capacity or chip ID.</p>
-            <p>Your entries live in personal overlay files — custom-infoic.xml for devices, custom-logicic.xml for logic vectors — in the per-user data directory (the exact path is shown at the bottom of the entries list). They are merged over whichever built-in database is active, so database updates never overwrite them. Writes are atomic; malformed hand-edits are backed up before modification.</p>
-            <p><strong>Sharing entries.</strong> Tick entries in the list and use Export to write them to a file you can send to another user. Import validates the file before anything is written: entries that collide with your existing custom entries are refused, and entries that override a built-in device or reference an unknown source device are flagged for your confirmation.</p>
+            <p>Custom device entries are personal database records. <strong>Memory devices</strong> describe variants that reuse the programming method and pinout of a supported device; they cannot make the programmer support a different chip family. <strong>Logic entries</strong> are test-vector tables for logic ICs and can be created from scratch or copied from a pin-compatible donor.</p>
+            <p><strong>Choose memory donors carefully.</strong> Suggestions are ordered by name, memory family, capacity, and package similarity — not by compatibility confidence. Package, pin count, memory class, and capacity should match. Programming settings, pin routing, package flags, and unknown attributes copy unchanged. Start with the expected chip ID zero, perform a careful program/read test, then record the real ID.</p>
+            <p><strong>Logic entries are the vectors.</strong> Cloning is useful for second-source parts and for relaxing implementation-specific outputs with X. Vector rows execute in order without a reset between rows, and the full sequence runs twice for output pull-up/pull-down measurement. Use the in-editor test button to iterate before saving.</p>
+            <p><strong>Using an existing name creates an override.</strong> If a custom entry uses the same name or alias as a built-in device, the custom version takes precedence; the built-in device remains unchanged underneath.</p>
+            <p>Your entries live in personal overlay files — custom-infoic.xml for memory devices, custom-logicic.xml for logic vectors — in the per-user data directory. Exact paths are shown at the bottom of the entries list. They merge over whichever built-in database is active, so database updates never overwrite them. Writes are atomic; malformed hand-edits are backed up before modification.</p>
+            <p><strong>Sharing entries.</strong> Tick entries in the list and use Export to write shareable overlay files. Import validates before writing: collisions with existing custom entries are refused, while built-in overrides and references to unknown source devices are flagged for confirmation.</p>
           </div>
         </div>
       </div>
@@ -892,7 +1093,7 @@
   .field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
   .field span { font-weight: 600; opacity: 0.75; }
   .field small { font-size: 11px; opacity: 0.65; }
-  .field input {
+  .field input, .field select {
     width: 100%;
     border: 1px solid var(--modal-border-color);
     border-radius: 5px;
@@ -900,7 +1101,7 @@
     background: transparent;
     color: inherit;
   }
-  .field input:disabled { opacity: 0.55; }
+  .field input:disabled, .field select:disabled { opacity: 0.55; }
   .field.compact input { padding: 4px 7px; font-size: 11px; }
   .donor-box {
     position: relative;
