@@ -104,7 +104,7 @@
                   >✓ Selected</button>
                 {:else}
                   <button
-                    class="text-xs px-2.5 py-1 border border-primary-500/40 hover:bg-primary-500/20 rounded font-medium transition-colors"
+                    class="btn preset-tonal text-xs px-2.5 py-1"
                     onclick={() => onSelect(r.name)}
                   >Select</button>
                 {/if}

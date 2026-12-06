@@ -523,7 +523,7 @@
         <p class="text-xs opacity-60">Add a chip variant that uses the same programming and pinout as a supported device</p>
       </div>
       <div class="flex items-center gap-2">
-        <button class="btn preset-tonal text-xs px-2 py-1 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" onclick={() => showHelp = true} title="Custom chip help">?</button>
+        <button class="btn preset-tonal text-xs px-2 py-1" onclick={() => showHelp = true} title="Custom chip help">?</button>
         <button class="text-lg opacity-60 hover:opacity-100 px-2" onclick={onClose} title="Close">✕</button>
       </div>
     </div>
@@ -533,10 +533,10 @@
     {:else}
       <div class="editor-body">
         <aside class="entry-list">
-          <button class="btn preset-tonal text-xs w-full py-2 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" onclick={() => resetClone(initialName)}>+ New custom entry</button>
+          <button class="btn preset-tonal text-xs w-full py-2" onclick={() => resetClone(initialName)}>+ New custom entry</button>
           <div class="flex gap-2 mt-2">
-            <button class="btn preset-tonal text-xs flex-1 py-1 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" disabled={exporting} onclick={startImport} title="Import entries shared by another user">Import…</button>
-            <button class="btn preset-tonal text-xs flex-1 py-1 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" disabled={exporting || exportSelection.size === 0} onclick={exportSelected} title={exportSelection.size === 0 ? "Tick entries below to export them" : "Export ticked entries as a shareable file"}>
+            <button class="btn preset-tonal text-xs flex-1 py-1" disabled={exporting} onclick={startImport} title="Import entries shared by another user">Import…</button>
+            <button class="btn preset-tonal text-xs flex-1 py-1" disabled={exporting || exportSelection.size === 0} onclick={exportSelected} title={exportSelection.size === 0 ? "Tick entries below to export them" : "Export ticked entries as a shareable file"}>
               {exporting ? "Exporting…" : exportSelection.size > 0 ? `Export (${exportSelection.size})…` : "Export…"}
             </button>
           </div>
@@ -618,10 +618,10 @@
             {/if}
 
             <div class="flex items-center gap-2 mt-4 pt-3 border-t border-surface-200-800">
-              <button class="btn preset-tonal text-sm px-4 py-2 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" disabled={importing || importableCount === 0} onclick={confirmImport}>
+              <button class="btn preset-filled-primary-500 text-sm px-4 py-2" disabled={importing || importableCount === 0} onclick={confirmImport}>
                 {importing ? "Importing…" : `Import ${importableCount} entr${importableCount === 1 ? "y" : "ies"}`}
               </button>
-              <button class="btn preset-tonal text-sm px-3 py-2 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" disabled={importing} onclick={cancelImport}>Cancel</button>
+              <button class="btn preset-tonal text-sm px-3 py-2 ml-auto" disabled={importing} onclick={cancelImport}>Cancel</button>
             </div>
           {:else}
           {#if fileWarnings.length > 0}
@@ -691,7 +691,7 @@
               <div class="flex items-center gap-2">
                 <input class="flex-1 min-w-0" bind:value={chipId} placeholder="0x00000000 until measured" />
                 <span title={mode === "clone" && !donor ? "Choose an existing device first" : "Measure the chip ID of the inserted device and fill this field"}>
-                  <button type="button" class="btn preset-tonal text-xs px-2 py-1 whitespace-nowrap hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" disabled={readingChipId || (mode === "clone" && !donor)} onclick={readInsertedChipId}>{readingChipId ? "Reading…" : "Read ID"}</button>
+                  <button type="button" class="btn preset-tonal text-xs px-2 py-1 whitespace-nowrap" disabled={readingChipId || (mode === "clone" && !donor)} onclick={readInsertedChipId}>{readingChipId ? "Reading…" : "Read ID"}</button>
                 </span>
               </div>
               <small>Hex, 0x prefix optional. Blank saves zero.</small>
@@ -759,15 +759,15 @@
           {/if}
 
           <div class="flex items-center gap-2 mt-4 pt-3 border-t border-surface-200-800">
-            <button class="btn preset-tonal text-sm px-4 py-2 hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" disabled={!canSave} onclick={save}>
+            <button class="btn preset-filled-primary-500 text-sm px-4 py-2" disabled={!canSave} onclick={save}>
               {saving ? "Saving…" : validating ? "Validating…" : mode === 'clone' ? "Create entry" : "Save changes"}
             </button>
             {#if mode === 'update'}
-              <button class="btn preset-tonal text-sm px-3 py-2 text-error-500 hover:bg-error-500/15 transition-colors" disabled={saving} onclick={removeEntry}>
+              <button class="btn preset-tonal-error text-sm px-3 py-2" disabled={saving} onclick={removeEntry}>
                 Delete entry
               </button>
             {/if}
-            <button class="btn preset-tonal text-sm px-3 py-2 ml-auto hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" onclick={onClose}>Close</button>
+            <button class="btn preset-tonal text-sm px-3 py-2 ml-auto" onclick={onClose}>Close</button>
           </div>
           {/if}
         </main>

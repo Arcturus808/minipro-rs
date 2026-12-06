@@ -899,7 +899,7 @@
       <div class="segment bg-surface-200-800 rounded p-0.5 flex gap-0.5">
         <button
           class="p-1.5 rounded transition-colors"
-          class:preset-filled-primary={themeValue === "system"}
+          class:preset-tonal-primary={themeValue === "system"}
           class:hover:preset-tonal={themeValue !== "system"}
           onclick={() => setTheme("system")}
           title="System"
@@ -910,7 +910,7 @@
         </button>
         <button
           class="p-1.5 rounded transition-colors"
-          class:preset-filled-primary={themeValue === "dark"}
+          class:preset-tonal-primary={themeValue === "dark"}
           class:hover:preset-tonal={themeValue !== "dark"}
           onclick={() => setTheme("dark")}
           title="Dark"
@@ -921,7 +921,7 @@
         </button>
         <button
           class="p-1.5 rounded transition-colors"
-          class:preset-filled-primary={themeValue === "light"}
+          class:preset-tonal-primary={themeValue === "light"}
           class:hover:preset-tonal={themeValue !== "light"}
           onclick={() => setTheme("light")}
           title="Light"
@@ -980,110 +980,86 @@
 
         <div class="flex flex-wrap gap-1.5 mb-3">
           <button
-            class="btn preset-tonal px-2 py-1 text-sm hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+            class="btn preset-tonal px-2 py-1 text-sm"
             onclick={() => selectOp("read")}
             disabled={$isRunning || isLogicDevice}
             class:opacity-60={!$selectedDevice || isLogicDevice}
             title={isLogicDevice ? "Not applicable for logic ICs" : undefined}
-            class:preset-filled-primary={$activeOperation === "read"}
-            class:ring-2={$activeOperation === "read"}
-            class:ring-primary-400={$activeOperation === "read"}
-            class:font-bold={$activeOperation === "read"}
+            class:preset-tonal-primary={$activeOperation === "read"}
           >
             Read
           </button>
           <button
-            class="btn preset-tonal px-2 py-1 text-sm hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+            class="btn preset-tonal px-2 py-1 text-sm"
             onclick={() => selectOp("write")}
             disabled={$isRunning || isLogicDevice}
             class:opacity-60={!$selectedDevice || isLogicDevice}
             title={isLogicDevice ? "Not applicable for logic ICs" : undefined}
-            class:preset-filled-primary={$activeOperation === "write"}
-            class:ring-2={$activeOperation === "write"}
-            class:ring-primary-400={$activeOperation === "write"}
-            class:font-bold={$activeOperation === "write"}
+            class:preset-tonal-primary={$activeOperation === "write"}
           >
             Write
           </button>
           <button
-            class="btn preset-tonal px-2 py-1 text-sm hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+            class="btn preset-tonal px-2 py-1 text-sm"
             onclick={() => selectOp("verify")}
             disabled={$isRunning || isLogicDevice}
             class:opacity-60={!$selectedDevice || isLogicDevice}
             title={isLogicDevice ? "Not applicable for logic ICs" : undefined}
-            class:preset-filled-primary={$activeOperation === "verify"}
-            class:ring-2={$activeOperation === "verify"}
-            class:ring-primary-400={$activeOperation === "verify"}
-            class:font-bold={$activeOperation === "verify"}
+            class:preset-tonal-primary={$activeOperation === "verify"}
           >
             Verify
           </button>
           <button
-            class="btn preset-tonal px-2 py-1 text-sm hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+            class="btn preset-tonal px-2 py-1 text-sm"
             onclick={() => selectOp("erase")}
             disabled={$isRunning || isLogicDevice}
             class:opacity-60={!$selectedDevice || isLogicDevice}
             title={isLogicDevice ? "Not applicable for logic ICs" : undefined}
-            class:preset-filled-primary={$activeOperation === "erase"}
-            class:ring-2={$activeOperation === "erase"}
-            class:ring-primary-400={$activeOperation === "erase"}
-            class:font-bold={$activeOperation === "erase"}
+            class:preset-tonal-primary={$activeOperation === "erase"}
           >
             Erase
           </button>
           <button
-            class="btn preset-tonal px-2 py-1 text-sm hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+            class="btn preset-tonal px-2 py-1 text-sm"
             onclick={() => selectOp("blank_check")}
             disabled={$isRunning || isLogicDevice}
             class:opacity-60={!$selectedDevice || isLogicDevice}
             title={isLogicDevice ? "Not applicable for logic ICs" : undefined}
-            class:preset-filled-primary={$activeOperation === "blank_check"}
-            class:ring-2={$activeOperation === "blank_check"}
-            class:ring-primary-400={$activeOperation === "blank_check"}
-            class:font-bold={$activeOperation === "blank_check"}
+            class:preset-tonal-primary={$activeOperation === "blank_check"}
           >
             Blank Check
           </button>
           <button
-            class="btn preset-tonal px-2 py-1 text-sm hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+            class="btn preset-tonal px-2 py-1 text-sm"
             onclick={() => selectOp("chip_id")}
             disabled={$isRunning || isLogicDevice}
             class:opacity-60={!$selectedDevice || isLogicDevice}
             title={isLogicDevice ? "Not applicable for logic ICs" : undefined}
-            class:preset-filled-primary={$activeOperation === "chip_id"}
-            class:ring-2={$activeOperation === "chip_id"}
-            class:ring-primary-400={$activeOperation === "chip_id"}
-            class:font-bold={$activeOperation === "chip_id"}
+            class:preset-tonal-primary={$activeOperation === "chip_id"}
           >
             Chip ID
           </button>
           <button
-            class="btn preset-tonal px-2 py-1 text-sm hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+            class="btn preset-tonal px-2 py-1 text-sm"
             onclick={() => selectOp("logic_test")}
             disabled={$isRunning || isNonLogicDevice}
             class:opacity-60={!$selectedDevice || isNonLogicDevice}
             title={isNonLogicDevice ? "Not applicable for this device type" : undefined}
-            class:preset-filled-primary={$activeOperation === "logic_test"}
-            class:ring-2={$activeOperation === "logic_test"}
-            class:ring-primary-400={$activeOperation === "logic_test"}
-            class:font-bold={$activeOperation === "logic_test"}
+            class:preset-tonal-primary={$activeOperation === "logic_test"}
           >
             Logic Test
           </button>
           <button
-            class="btn preset-tonal px-2 py-1 text-sm hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+            class="btn preset-tonal px-2 py-1 text-sm"
             onclick={() => selectOp("config")}
             disabled={$isRunning || ($selectedDevice !== null && !$selectedDevice.config && !isSpiNor)}
             class:opacity-60={!$selectedDevice}
-            class:preset-filled-primary={$activeOperation === "config"}
-            class:ring-2={$activeOperation === "config"}
-            class:ring-primary-400={$activeOperation === "config"}
-            class:font-bold={$activeOperation === "config"}
+            class:preset-tonal-primary={$activeOperation === "config"}
           >
             Config
           </button>
           <button
-            class="btn preset-tonal px-2 py-1 text-sm hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+            class="btn preset-tonal px-2 py-1 text-sm"
             onclick={onLoadFile}
             disabled={$isRunning || $hexLoading}
           >
@@ -1105,7 +1081,7 @@
                     <div class="flex flex-wrap gap-1.5" role="group" aria-labelledby="identify-pin-count-label">
                       {#each IDENTIFY_PIN_OPTIONS as p}
                         <button
-                          class="px-2.5 py-1 text-xs rounded border transition-all {identifyPinCount === p ? 'bg-primary-500 border-primary-500 text-white font-semibold' : 'border-surface-300-600 hover:border-primary-400 hover:bg-primary-500/10'}"
+                          class="btn text-xs px-2.5 py-1 {identifyPinCount === p ? 'preset-tonal-primary font-semibold' : 'preset-tonal'}"
                           onclick={() => identifyPinCount = p}
                           disabled={$isRunning || $identifyRunning}
                         >{p}</button>
@@ -1122,7 +1098,7 @@
                     </select>
                   </div>
                   <button
-                    class="btn preset-filled-primary px-3 py-1.5 text-sm font-semibold disabled:opacity-40"
+                    class="btn preset-filled-primary-500 px-3 py-1.5 text-sm font-semibold disabled:opacity-40"
                     onclick={() => doIdentify(identifyPinCount!, identifyVcc)}
                     disabled={!identifyPinCount || !$isConnected || $isRunning || $identifyRunning}
                     title={!identifyPinCount ? "Select a pin count" : !$isConnected ? "No programmer connected" : "Test chip against all matching logic ICs"}
@@ -1605,7 +1581,7 @@
                       </div>
                     {/if}
                     <button
-                      class="text-sm px-3 py-2 w-full font-semibold rounded-lg border border-red-500/50 text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors"
+                      class="btn preset-tonal-error text-sm px-3 py-2 w-full font-semibold"
                       onclick={writeAllFuses}
                     >
                       Write Config to Chip
@@ -1642,14 +1618,14 @@
                           maxlength={2}
                         />
                         <button
-                          class="text-xs px-2.5 py-1 rounded border border-surface-300-600 hover:bg-primary-500/10 hover:border-primary-400 transition-colors disabled:opacity-40"
+                          class="btn preset-tonal text-xs px-2.5 py-1 disabled:opacity-40"
                           onclick={readSpiStatus}
                           disabled={$isRunning || !$isConnected}
                         >
                           Read
                         </button>
                         <button
-                          class="text-xs px-2.5 py-1 rounded border border-surface-300-600 hover:bg-primary-500/10 hover:border-primary-400 transition-colors disabled:opacity-40"
+                          class="btn preset-tonal text-xs px-2.5 py-1 disabled:opacity-40"
                           onclick={writeSpiStatus}
                           disabled={$isRunning || !$isConnected || spiStatus === null}
                         >
@@ -1809,20 +1785,20 @@
                   <div class="flex gap-2">
                     {#if $batchState.lastError}
                       <button
-                        class="flex-1 px-4 py-2 rounded-lg bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 transition-all"
+                        class="btn preset-tonal-warning flex-1 px-4 py-2 text-sm font-semibold"
                         onclick={retryChip}
                       >
                         Retry Chip
                       </button>
                     {/if}
                     <button
-                      class="flex-1 px-4 py-2 rounded-lg bg-primary-600 text-white text-sm font-semibold hover:bg-primary-700 transition-all"
+                      class="btn preset-filled-primary-500 flex-1 px-4 py-2 text-sm font-semibold"
                       onclick={nextChip}
                     >
                       {#if $batchState.lastError}Skip & Next{:else}Next Chip{/if}
                     </button>
                     <button
-                      class="px-4 py-2 rounded-lg bg-red-500 text-white text-sm font-semibold hover:bg-red-600 transition-all"
+                      class="btn preset-tonal-error px-4 py-2 text-sm font-semibold"
                       onclick={stopBatch}
                     >
                       Stop Batch
@@ -1847,7 +1823,7 @@
                     <span class="text-xs text-amber-500 text-center">{ $hexEdits.size } pending edit{ $hexEdits.size === 1 ? "" : "s" } will be applied</span>
                   {/if}
                   <button
-                    class="px-6 py-2 rounded-lg bg-primary-600 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-md hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0 transition-all disabled:opacity-40"
+                    class="btn preset-filled-primary-500 px-6 py-2 text-sm font-semibold disabled:opacity-40"
                     onclick={onWriteFromHex}
                     disabled={$isRunning || !$selectedDevice || $batchActive}
                   >
@@ -1857,7 +1833,7 @@
                     </svg>
                   </button>
                   <button
-                    class="px-6 py-2 rounded-lg bg-surface-200-800 text-sm font-semibold flex items-center justify-center gap-2 hover:bg-surface-300-700 transition-all disabled:opacity-40"
+                    class="btn preset-tonal px-6 py-2 text-sm font-semibold disabled:opacity-40"
                     onclick={onWriteFromFile}
                     disabled={$isRunning || !$selectedDevice || $batchActive}
                   >
@@ -1869,7 +1845,7 @@
                 </div>
               {:else}
                 <button
-                  class="px-8 py-2.5 rounded-lg bg-primary-600 text-white text-base font-semibold flex items-center justify-center gap-2 shadow-md hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0 transition-all disabled:opacity-40"
+                  class="btn preset-filled-primary-500 px-8 py-2.5 text-base font-semibold disabled:opacity-40"
                   onclick={onStart}
                   disabled={$isRunning || !$selectedDevice}
                 >

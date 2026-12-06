@@ -580,12 +580,12 @@
           </label>
         {/each}
       </div>
-      <div class="flex justify-end gap-2">
+      <div class="flex items-center gap-2">
         <button
-          class="btn preset-tonal text-xs"
-          onclick={() => { fwChooserFiles = null; }}
+          class="btn preset-filled-primary-500 text-xs"
+          onclick={chooserConfirm}
         >
-          Cancel
+          Use selected
         </button>
         <button
           class="btn preset-tonal text-xs"
@@ -594,10 +594,10 @@
           Choose different file…
         </button>
         <button
-          class="btn preset-filled-primary-500 text-xs"
-          onclick={chooserConfirm}
+          class="btn preset-tonal text-xs ml-auto"
+          onclick={() => { fwChooserFiles = null; }}
         >
-          Use selected
+          Cancel
         </button>
       </div>
     </div>
