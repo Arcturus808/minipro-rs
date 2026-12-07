@@ -75,6 +75,13 @@ body {
   min-height: 100vh;
 }
 
+.btn.preset-tonal:not(:disabled):hover {
+  background-color: light-dark(
+    color-mix(in oklab, var(--color-surface-950) 10%, transparent),
+    color-mix(in oklab, var(--color-surface-50) 5%, transparent)
+  );
+}
+
 /* Terminal log styling */
 .terminal-log {
   font-family: var(--font-family-mono);

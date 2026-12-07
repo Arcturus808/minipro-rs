@@ -225,7 +225,7 @@ GUI ICSP connector wiring diagram crop, light theme, region capture. Pure
 reference UI — select `ATMEGA328P` (the wiring labels are per-device) and
 open the ICSP section. No chip seating or operations involved.
 
-### `custom_chip_entries.png` (1120×780)
+### `custom_chip_entries.png` (1122×782)
 
 GUI Custom Device Entries editor modal, light theme, region capture of the
 full modal including the footer. The labeled memory/logic overlay paths
@@ -238,7 +238,9 @@ in the sidebar so the vector editor is visible — populated 14-pin vector
 rows, inferred pin roles in the DIP pin-definition panel, and the row /
 column operation toolbars. Use a small logic-vector edit such as one
 output cell relaxed to `X` so the clone-relax workflow is visually
-legible. No hardware interaction is needed — the editor and grid are pure
-database UI — but keep a programmer connected when convenient so the
-test-on-inserted-chip button is enabled. Entries persist in the user
-profile, so the scene survives across sessions once created.
+legible. Click `Save changes` before capturing so the update-mode action
+row and green save feedback are both visible. No hardware interaction is
+needed — the editor and grid are pure database UI — but keep a programmer
+connected when convenient so the test-on-inserted-chip button is enabled.
+Entries persist in the user profile, so the scene survives across sessions
+once created.

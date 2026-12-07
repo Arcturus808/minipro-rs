@@ -388,6 +388,9 @@
     const start = Math.ceil(pins / 2);
     return Array.from({ length: pins - start }, (_, i) => pins - 1 - i);
   });
+  const DIP_ROW_PITCH = 26;
+  let dipRowCount = $derived(Math.max(1, leftPins.length, rightPins.length));
+  let dipSvgHeight = $derived(dipRowCount * DIP_ROW_PITCH);
 </script>
 
 <div class="logic-vector-editor">
@@ -417,9 +420,38 @@
             </div>
           {/each}
         </div>
-        <div class="dip-body">
-          <div class="dip-notch"></div>
-          <span>{pins}-pin<br />DIP</span>
+        <div class="dip-body" aria-hidden="true">
+          <svg viewBox="0 0 76 {dipSvgHeight}" style="height: {dipSvgHeight}px;" class="dip-svg">
+            {#each Array(dipRowCount) as _, i}
+              {@const y = i * DIP_ROW_PITCH + 4.5}
+              <rect x="4" y={y} width="6" height="15" rx="1.8" fill="rgb(99, 102, 241)" opacity="0.78" />
+              <rect x="66" y={y} width="6" height="15" rx="1.8" fill="rgb(99, 102, 241)" opacity="0.78" />
+            {/each}
+            <rect
+              x="10"
+              y="3"
+              width="56"
+              height={dipSvgHeight - 6}
+              rx="2"
+              fill="rgb(99, 102, 241)"
+              stroke="rgb(99, 102, 241)"
+              stroke-width="2"
+            />
+            <path
+              d="M 31.5 3 A 6.5 6.5 0 0 0 44.5 3"
+              fill="var(--bg-color, #fff)"
+              stroke="rgb(99, 102, 241)"
+              stroke-width="1.1"
+            />
+            <circle
+              cx="17"
+              cy="14"
+              r="3.8"
+              fill="var(--bg-color, #fff)"
+              stroke="rgb(99, 102, 241)"
+              stroke-width="1.2"
+            />
+          </svg>
         </div>
         <div class="dip-column">
           {#each rightPins as pin}
@@ -577,7 +609,7 @@
   .semantics-note p { margin: 4px 0 0; }
   .logic-editor-columns {
     display: grid;
-    grid-template-columns: 285px minmax(0, 1fr);
+    grid-template-columns: 305px minmax(0, 1fr);
     gap: 10px;
     min-width: 0;
   }
@@ -597,7 +629,7 @@
   }
   .dip-diagram {
     display: grid;
-    grid-template-columns: 1fr 52px 1fr;
+    grid-template-columns: 1fr 76px 1fr;
     gap: 4px;
     max-height: 360px;
     overflow-y: auto;
@@ -609,32 +641,20 @@
     gap: 2px;
   }
   .dip-body {
-    position: sticky;
-    top: 0;
     align-self: start;
-    min-height: 88px;
-    border: 2px solid rgba(128, 128, 128, 0.35);
-    border-radius: 7px;
     display: flex;
-    flex-direction: column;
-    align-items: center;
     justify-content: center;
-    gap: 6px;
-    font-size: 10px;
-    text-align: center;
-    opacity: 0.7;
+    opacity: 0.95;
   }
-  .dip-notch {
-    width: 16px;
-    height: 8px;
-    border: 2px solid rgba(128, 128, 128, 0.4);
-    border-top: none;
-    border-radius: 0 0 10px 10px;
+  .dip-svg {
+    display: block;
+    width: 76px;
   }
   .pin-def-row {
     display: flex;
     align-items: center;
     gap: 3px;
+    height: 24px;
   }
   .pin-def-right { justify-content: flex-end; }
   .pin-no {
@@ -645,7 +665,8 @@
     opacity: 0.65;
   }
   .pin-type-select {
-    width: 82px;
+    width: 72px;
+    height: 22px;
     border: 1px solid var(--modal-border-color);
     border-radius: 4px;
     background: transparent;
@@ -675,6 +696,11 @@
   .column-operation {
     font-size: 11px;
     opacity: 0.85;
+  }
+  .column-operation select {
+    width: 62px;
+    flex: none;
+    padding: 2px 4px;
   }
   .editor-message, .editor-warning, .test-error {
     border-radius: 4px;

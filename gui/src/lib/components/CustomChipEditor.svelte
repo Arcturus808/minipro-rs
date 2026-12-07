@@ -390,7 +390,7 @@
     try {
       const target = mode === "clone" ? donor?.name : originalName;
       if (!target) {
-        errors = ["Choose an existing device before reading the inserted chip ID."];
+        errors = ["Choose a device to copy from before reading the inserted chip ID."];
         return;
       }
       // The ID command needs a transaction template. Use the donor for a new
@@ -691,7 +691,7 @@
               {exporting ? "Exporting…" : exportSelection.size > 0 ? `Export (${exportSelection.size})…` : "Export…"}
             </button>
           </div>
-          <div class="text-xs font-semibold uppercase tracking-wide opacity-60 mt-3 mb-1">Existing entries</div>
+          <div class="text-xs font-semibold uppercase tracking-wide opacity-60 mt-3 mb-1">Custom entries</div>
           {#if logicalEntries.length === 0}
             <p class="text-xs opacity-50 py-3">No custom entries yet.</p>
           {:else}
@@ -717,7 +717,7 @@
             {/each}
           {/if}
           {#if overlayPath || logicOverlayPath}
-            <div class="mt-auto pt-3 text-[11px] opacity-60">
+            <div class="mt-auto min-w-0 pt-3 text-[11px] opacity-60">
               <div class="flex items-center gap-1.5">
                 <span class="shrink-0 font-semibold">Overlay files</span>
                 <button
@@ -790,9 +790,9 @@
               </div>
             </div>
           {/if}
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <label class="field md:col-span-2">
-              <span>Existing device to copy{entryKind === 'logic' ? ' (optional)' : ''}</span>
+          <div class={entryKind === 'logic' ? "grid grid-cols-1 md:grid-cols-4 gap-3" : "grid grid-cols-1 md:grid-cols-2 gap-3"}>
+            <label class={entryKind === 'logic' ? "field md:col-span-4" : "field md:col-span-2"}>
+              <span>Copy from device{entryKind === 'logic' ? ' (optional)' : ''}</span>
               <input
                 value={donorQuery}
                 disabled={mode === 'update'}
@@ -806,7 +806,7 @@
             </label>
 
             {#if mode === 'clone'}
-              <div class="md:col-span-2 donor-box" aria-busy={donorLoading}>
+              <div class={entryKind === 'logic' ? "md:col-span-4 donor-box" : "md:col-span-2 donor-box"} aria-busy={donorLoading}>
                 {#if donors.length > 0}
                   {#each donors as d (d.name)}
                     {@const query = donorQuery.trim().toUpperCase()}
@@ -835,12 +835,12 @@
               </div>
             {/if}
 
-            <label class="field">
-              <span>Device name / aliases</span>
-              <input bind:value={name} placeholder="e.g. XM25QH32B, XM25QH32B-ALT" title="Enter your device's part number as it should appear in search. Comma-separate alternates." />
-              <small>Comma-separated; the first name is the primary part number.</small>
+            <label class={entryKind === 'logic' ? "field md:col-span-2" : "field"}>
+              <span>Custom device name / aliases</span>
+              <input bind:value={name} placeholder="e.g. XM25QH32B, XM25QH32B-ALT" title="These names are saved on your custom entry and used in device search." />
+              <small>First name is primary; additional comma-separated names are aliases.</small>
             </label>
-            <label class="field">
+            <label class={entryKind === 'logic' ? "field md:col-span-2" : "field"}>
               <span>Manufacturer / group</span>
               <input bind:value={group} placeholder="XMC" list="manufacturer-group-suggestions" />
               <datalist id="manufacturer-group-suggestions">
@@ -854,7 +854,7 @@
               <span>Expected chip ID</span>
               <div class="flex items-center gap-2">
                 <input class="flex-1 min-w-0" bind:value={chipId} placeholder="0x00000000 until measured" />
-                <span title={mode === "clone" && !donor ? "Choose an existing device first" : "Measure the chip ID of the inserted device and fill this field"}>
+                <span title={mode === "clone" && !donor ? "Choose a device to copy from first" : "Measure the chip ID of the inserted device and fill this field"}>
                   <button type="button" class="btn preset-tonal text-xs px-2 py-1 whitespace-nowrap" disabled={readingChipId || (mode === "clone" && !donor)} onclick={readInsertedChipId}>{readingChipId ? "Reading…" : "Read ID"}</button>
                 </span>
               </div>
@@ -876,7 +876,7 @@
                 <input type="number" min="4" max="64" bind:value={logicPins} />
               </label>
             {/if}
-            <label class="field">
+            <label class={entryKind === 'logic' ? "field md:col-span-2" : "field"}>
               <span>Note</span>
               <input bind:value={note} placeholder="Second-source part, board reference…" />
             </label>
@@ -907,7 +907,7 @@
             </div>
           {/if}
 
-          {#if donor && entryKind === 'logic'}
+          {#if mode === 'clone' && donor && entryKind === 'logic'}
             <div class="notice info">
               Logic donor selected: {logicPins} pins at {logicVoltage}, {logicRows.length} vector row{logicRows.length === 1 ? "" : "s"} loaded for editing. Change any output cells to X to relax implementation-specific measurements.
             </div>
@@ -1029,6 +1029,7 @@
   .entry-list {
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -1107,7 +1108,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    min-height: 145px;
+    min-height: 0;
     max-height: 145px;
     overflow-y: auto;
     border: 1px solid var(--modal-border-color);

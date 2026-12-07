@@ -8,7 +8,7 @@
 
 ### Changed
 
-- **GUI button hierarchy now uses the Skeleton preset system deliberately** — the previously dead `preset-*` utility import is enabled, hand-rolled primary-tint hover layers are removed in favor of the preset hover behavior, filled primary is reserved for forward actions (Start/Identify/Create/confirm), tonal styling covers standard actions, semantic warning/error tones replace one-off red/amber buttons, and selection states (operation/theme/pin-count) no longer misuse filled-primary styling. Persistent dialogs keep their dismissal as a bottom-right `Close`, separated from commit actions.
+- **GUI button hierarchy now uses the Skeleton preset system deliberately** — the previously dead `preset-*` utility import is enabled, hand-rolled primary-tint hover layers are removed in favor of the preset hover behavior, filled primary is reserved for forward actions (Start/Identify/Create/confirm), tonal styling covers standard actions, semantic warning/error tones replace one-off red/amber buttons, and selection states (operation/theme/pin-count) no longer misuse filled-primary styling. Persistent dialogs keep their dismissal as a bottom-right `Close`, separated from commit actions. Neutral tonal light-theme hover increases the translucent surface tint directly because Skeleton's brightness filter cannot brighten translucent black.
 
 ## [0.15.0] - 2026-11-25
 

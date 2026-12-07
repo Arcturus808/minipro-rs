@@ -67,6 +67,21 @@ wraps — relevant to protocol/checksum code), startup/parse performance
 installer/resource bundling — the last only via full `cargo tauri build`,
 which is required during release prep.
 
+## Button hierarchy and hover behavior
+
+Use the Skeleton preset vocabulary rather than per-button hover colors:
+tonal for standard actions, filled primary for the one forward action on a
+surface, tonal warning/error for semantic destructive or recovery actions,
+and plain ghost-style buttons only for true tertiary affordances. Persistent
+dialogs place `Close` bottom-right, separated from commit actions.
+
+Neutral `preset-tonal` has one central correction in `app.css`: Skeleton
+represents its light-theme resting tint as translucent black, so the shared
+brightness-filter hover is a no-op in light mode. The override raises the
+light-theme surface tint directly while preserving the dark-theme filter
+behavior. Do not reintroduce per-button hover tint classes; tune that single
+override if hover feedback needs adjustment.
+
 ## Store Patterns (CRITICAL)
 
 ### Rule 1: All state lives in writable stores
@@ -328,6 +343,14 @@ Vector editor invariants:
   switches to clone mode with no donor; save then uses scratch create. Do
   not silently convert that into a donor clone — the copy must preserve the
   exact loaded custom rows and must not inherit donor provenance.
+- The DIP artwork geometry is coupled to the pin-row pitch: rows are 24 px
+  high with a 2 px column gap, so `DIP_ROW_PITCH` is 26 and the SVG pin
+  stubs are centered on those row centerlines. Change row height, column
+  gap, pitch, and stub y positions together or pin alignment drifts. The
+  package must scroll with the pin rows rather than stick in the viewport;
+  decoupling those coordinates breaks alignment on large pin counts. The
+  donor picker is shrink-to-fit; reserving its full multi-row height for a
+  single donor pushed even simple 14-pin logic entries below the fold.
 
 Custom provenance badges are zero-width in the results list: custom names
 use a theme-aware emerald accent, deliberate overrides use amber, and the
