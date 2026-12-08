@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import LogicTestGrid from "./LogicTestGrid.svelte";
+  import { Segment } from "@skeletonlabs/skeleton-svelte";
   import { isConnected } from "../stores/device";
   import { isRunning } from "../stores/operations";
   import {
@@ -37,6 +37,18 @@
     mixed: "Mixed",
     unused: "Ignore",
   };
+  const RESULT_SYMBOLS = "01LHCZXGV";
+  const MEASURED_READ_ONLY_MESSAGE = "Measured view is read-only. Switch to Expected to edit vector symbols.";
+
+  type TestCellEvaluation = {
+    expected: string;
+    measured: string | null;
+    output: boolean;
+    error: boolean;
+    step1: number;
+    step2: number;
+    twoPass: boolean;
+  };
 
   let activeRow = $state(0);
   let activeCol = $state(0);
@@ -45,9 +57,17 @@
   let columnPin = $state(1);
   let columnSymbol = $state("0");
   let editorMessage = $state("");
+  let rowsCopied = $state(false);
+  let resultsCopied = $state(false);
+  let rowsCopyTimer: ReturnType<typeof setTimeout> | undefined;
+  let resultsCopyTimer: ReturnType<typeof setTimeout> | undefined;
   let testBusy = $state(false);
   let testError = $state("");
   let testResult = $state<LogicVectorTestResult | null>(null);
+  let resultView = $state<"expected" | "measured">("expected");
+  let testFingerprint = $state("");
+  let measuredView = $derived(testResult !== null && resultView === "measured");
+  let vectorMutationLocked = $derived(disabled || testBusy || measuredView);
 
   function rowSymbols(col: number): string[] {
     return rows.map((row) => (row[col] ?? "X").toUpperCase());
@@ -97,12 +117,39 @@
     return count;
   });
 
+  function vectorFingerprint(): string {
+    return `${voltage}|${pins}|${vectorRowsToWire(rows).join("\n")}`;
+  }
+
+  $effect(() => {
+    if (testResult && vectorFingerprint() !== testFingerprint) clearTestResult();
+  });
+
   function clearTestResult() {
     testResult = null;
     testError = "";
+    resultView = "expected";
+    testFingerprint = "";
+  }
+
+  function notifyMeasuredReadOnly() {
+    editorMessage = MEASURED_READ_ONLY_MESSAGE;
+  }
+
+  function vectorMutationBlocked(): boolean {
+    if (measuredView) {
+      notifyMeasuredReadOnly();
+      return true;
+    }
+    if (testBusy) {
+      editorMessage = "Wait for the hardware test to finish before editing vectors.";
+      return true;
+    }
+    return false;
   }
 
   function replaceCell(row: number, col: number, symbol: string) {
+    if (vectorMutationBlocked()) return false;
     const sym = symbol.toUpperCase();
     if (!validLogicSymbolForRole(pinTypes[col], sym)) {
       editorMessage = `Pin ${col + 1} is ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}; '${sym}' is not valid there. Change the pin role first if this column is intentionally mixed.`;
@@ -155,6 +202,7 @@
   }
 
   function mutateRows(mutate: (next: string[][]) => string[][]) {
+    if (vectorMutationBlocked()) return;
     rows = mutate(rows.map((row) => [...row]));
     clearTestResult();
   }
@@ -208,6 +256,7 @@
   }
 
   function applyColumn() {
+    if (vectorMutationBlocked()) return;
     const col = columnPin - 1;
     const sym = columnSymbol.toUpperCase();
     if (!validLogicSymbolForRole(pinTypes[col], sym)) {
@@ -242,6 +291,7 @@
   }
 
   function pasteText(text: string) {
+    if (vectorMutationBlocked()) return;
     if (disabled || !text.trim()) return;
     let matrix = text
       .replace(/\r/g, "")
@@ -309,23 +359,134 @@
     }
   }
 
+  function flashRowsCopied() {
+    rowsCopied = true;
+    clearTimeout(rowsCopyTimer);
+    rowsCopyTimer = setTimeout(() => (rowsCopied = false), 1500);
+  }
+
+  function flashResultsCopied() {
+    resultsCopied = true;
+    clearTimeout(resultsCopyTimer);
+    resultsCopyTimer = setTimeout(() => (resultsCopied = false), 1500);
+  }
+
   async function copyRows() {
     const header = ["Vec", ...Array.from({ length: pins }, (_, i) => `Pin${i + 1}`)];
     const body = rows.map((row, i) => [String(i + 1), ...row].join("\t"));
     try {
       await invoke("plugin:clipboard-manager|write_text", { text: [header.join("\t"), ...body].join("\n") });
-      editorMessage = "Copied the vector table as TSV.";
+      flashRowsCopied();
     } catch (e) {
       editorMessage = `Could not copy the table: ${e}`;
     }
+  }
+
+  function evaluateTestCell(row: number, col: number): TestCellEvaluation | null {
+    const result = testResult;
+    if (!result || row < 0 || col < 0 || row >= result.vectorCount || col >= result.pinCount) return null;
+    const idx = row * result.pinCount + col;
+    if (idx >= result.vectors.length || idx >= result.step1.length) return null;
+    const state = result.vectors[idx];
+    const step1 = result.step1[idx];
+    const twoPass = result.step2.length > 0;
+    const step2 = twoPass ? (result.step2[idx] ?? 0) : 0;
+    const output = state === 2 || state === 3 || state === 5;
+
+    let error = false;
+    if (twoPass) {
+      if (state === 2) error = step1 !== 0 || step2 !== 0;
+      else if (state === 3) error = step1 === 0 || step2 === 0;
+      else if (state === 5) error = step1 === 0 || step2 !== 0;
+    } else {
+      if (state === 2) error = step1 !== 0;
+      else if (state === 3 || state === 5) error = step1 === 0;
+    }
+
+    let measured: string | null = null;
+    if (output) {
+      if (twoPass) {
+        if (step1 === 0 && step2 === 0) measured = "0";
+        else if (step1 !== 0 && step2 !== 0) measured = "1";
+        else if (step1 !== 0 && step2 === 0) measured = "Z";
+        else measured = "!";
+      } else {
+        measured = step1 === 0 ? "0" : "1";
+      }
+    }
+
+    return {
+      expected: RESULT_SYMBOLS[state] ?? "?",
+      measured,
+      output,
+      error,
+      step1,
+      step2,
+      twoPass,
+    };
+  }
+
+  function displayCell(row: number, col: number): string {
+    const evaluation = evaluateTestCell(row, col);
+    if (measuredView && evaluation?.measured) return evaluation.measured;
+    return (rows[row]?.[col] || "X").toUpperCase();
+  }
+
+  function testCellTitle(row: number, col: number): string {
+    const base = `Pin ${col + 1}, vector ${row + 1}`;
+    const evaluation = evaluateTestCell(row, col);
+    if (!evaluation?.output) return base;
+    const readings = evaluation.twoPass
+      ? `pull-up=${evaluation.step1}, pull-down=${evaluation.step2}`
+      : `single-pass reading=${evaluation.step1}; high and high-Z are indistinguishable`;
+    const inconsistent = evaluation.measured === "!" ? "\n! means contradictory pull-up/pull-down readings" : "";
+    return `${base}\nexpected ${evaluation.expected}; measured ${evaluation.measured}\n${readings}${inconsistent}${evaluation.error ? "\nMISMATCH" : ""}`;
+  }
+
+  async function copyTestResults() {
+    const result = testResult;
+    if (!result) return;
+    const lines: string[] = [];
+    const header = ["Vec"];
+    for (let p = 0; p < result.pinCount; p++) header.push(`Pin${p + 1}`);
+    lines.push(header.join("\t"));
+    for (let v = 0; v < result.vectorCount; v++) {
+      const row = [v.toString().padStart(4, "0")];
+      for (let p = 0; p < result.pinCount; p++) {
+        const evaluation = evaluateTestCell(v, p);
+        const value = measuredView && evaluation?.measured ? evaluation.measured : (evaluation?.expected ?? "X");
+        row.push(evaluation?.error ? `${value}-` : value);
+      }
+      lines.push(row.join("\t"));
+    }
+    try {
+      await invoke("plugin:clipboard-manager|write_text", { text: lines.join("\n") });
+      flashResultsCopied();
+    } catch (e) {
+      editorMessage = `Could not copy the test results: ${e}`;
+    }
+  }
+
+  function onResultViewChange(details: { value: string | null }) {
+    if (details.value !== "expected" && details.value !== "measured") return;
+    resultView = details.value;
+    if (resultView === "expected" && editorMessage === MEASURED_READ_ONLY_MESSAGE) editorMessage = "";
   }
 
   async function runVectorTest() {
     testBusy = true;
     testError = "";
     testResult = null;
+    resultView = "expected";
+    const fingerprint = vectorFingerprint();
     try {
-      testResult = await testLogicVectors({ voltage, pins, vectors: vectorRowsToWire(rows) });
+      const result = await testLogicVectors({ voltage, pins, vectors: vectorRowsToWire(rows) });
+      if (fingerprint === vectorFingerprint()) {
+        testFingerprint = fingerprint;
+        testResult = result;
+      } else {
+        editorMessage = "The vectors changed while the hardware test was running, so its result was discarded.";
+      }
     } catch (e) {
       testError = String(e);
     } finally {
@@ -348,26 +509,15 @@
 
   let failureSummary = $derived.by(() => {
     if (!testResult) return [];
-    const symbols = "01LHCZXGV";
-    const twoPass = testResult.step2.length > 0;
     const out: string[] = [];
     for (let v = 0; v < testResult.vectorCount && out.length < 12; v++) {
       for (let p = 0; p < testResult.pinCount && out.length < 12; p++) {
-        const idx = v * testResult.pinCount + p;
-        const state = testResult.vectors[idx];
-        const s1 = testResult.step1[idx];
-        const s2 = twoPass ? testResult.step2[idx] : 0;
-        let bad = false;
-        if (twoPass) {
-          if (state === 2) bad = s1 !== 0 || s2 !== 0;
-          else if (state === 3) bad = s1 === 0 || s2 === 0;
-          else if (state === 5) bad = s1 === 0 || s2 !== 0;
-        } else {
-          if (state === 2) bad = s1 !== 0;
-          else if (state === 3 || state === 5) bad = s1 === 0;
-        }
-        if (bad) {
-          out.push(`Vector ${v + 1}, pin ${p + 1}: expected ${symbols[state] ?? "?"}, measured pull-up=${s1}${twoPass ? `, pull-down=${s2}` : ""}`);
+        const evaluation = evaluateTestCell(v, p);
+        if (evaluation?.error) {
+          const readings = evaluation.twoPass
+            ? `(pull-up=${evaluation.step1}, pull-down=${evaluation.step2})`
+            : `(single-pass reading=${evaluation.step1}; high and high-Z are indistinguishable)`;
+          out.push(`Vector ${v + 1}, pin ${p + 1}: expected ${evaluation.expected}, measured ${evaluation.measured} ${readings}`);
         }
       }
     }
@@ -376,11 +526,16 @@
 
   function symbolClass(row: number, col: number): string {
     const sym = (rows[row]?.[col] ?? "X").toUpperCase();
-    if (!cellIsValid(row, col)) return "cell-invalid";
-    if (sym === "0" || sym === "1" || sym === "C") return "cell-input";
-    if (sym === "L" || sym === "H" || sym === "Z") return "cell-output";
-    if (sym === "G" || sym === "V") return "cell-power";
-    return "cell-ignore";
+    const classes: string[] = [];
+    if (!cellIsValid(row, col)) classes.push("cell-invalid");
+    else if (sym === "0" || sym === "1" || sym === "C") classes.push("cell-input");
+    else if (sym === "L" || sym === "H" || sym === "Z") classes.push("cell-output");
+    else if (sym === "G" || sym === "V") classes.push("cell-power");
+    else classes.push("cell-ignore");
+    const evaluation = evaluateTestCell(row, col);
+    if (evaluation?.error) classes.push("cell-test-fail");
+    if (measuredView && evaluation?.measured) classes.push("cell-measured");
+    return classes.join(" ");
   }
 
   let leftPins = $derived(Array.from({ length: Math.ceil(pins / 2) }, (_, i) => i));
@@ -471,32 +626,39 @@
 
     <section class="vector-table-panel" aria-label="Vector table">
       <div class="vector-toolbar">
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled} onclick={addRow}>Add row</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled} onclick={insertRow}>Insert</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled} onclick={duplicateRow}>Duplicate</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled || rows.length <= 1} onclick={deleteRow}>Delete</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled || activeRow === 0} onclick={() => moveRow(-1)}>Up</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled || activeRow >= rows.length - 1} onclick={() => moveRow(1)}>Down</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked} onclick={addRow}>Add row</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked} onclick={insertRow}>Insert</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked} onclick={duplicateRow}>Duplicate</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked || rows.length <= 1} onclick={deleteRow}>Delete</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked || activeRow === 0} onclick={() => moveRow(-1)}>Up</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked || activeRow >= rows.length - 1} onclick={() => moveRow(1)}>Down</button>
         <span class="toolbar-separator"></span>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled} onclick={pasteClipboard}>Paste clipboard</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled} onclick={copyRows}>Copy TSV</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Paste vector data from the clipboard" disabled={vectorMutationLocked} onclick={pasteClipboard}>Paste</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1 flex items-center justify-center gap-1 copy-tsv-button" disabled={disabled} onclick={copyRows}>
+          {#if rowsCopied}
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+            Copied
+          {:else}
+            Copy TSV
+          {/if}
+        </button>
       </div>
 
       <div class="column-operation">
         <span>Set pin</span>
-        <select class="select text-xs" bind:value={columnPin} disabled={disabled}>
+        <select class="select text-xs" bind:value={columnPin} disabled={vectorMutationLocked}>
           {#each Array(pins) as _, i}
             <option value={i + 1}>{i + 1}</option>
           {/each}
         </select>
         <span>to</span>
-        <select class="select text-xs" bind:value={columnSymbol} disabled={disabled}>
+        <select class="select text-xs" bind:value={columnSymbol} disabled={vectorMutationLocked}>
           {#each [...VALID_SYMBOLS] as sym}
             <option value={sym}>{sym}</option>
           {/each}
         </select>
         <span>in all rows</span>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={disabled} onclick={applyColumn}>Apply</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked} onclick={applyColumn}>Apply</button>
       </div>
 
       {#if editorMessage}
@@ -511,7 +673,7 @@
         class="vector-grid-scroll"
         tabindex="0"
         role="grid"
-        aria-label="Editable logic test vectors"
+        aria-label={measuredView ? "Measured logic test results, read-only" : "Editable logic test vectors"}
         onkeydown={onGridKeydown}
         onpaste={onPaste}
       >
@@ -536,9 +698,9 @@
                       class="vector-cell {symbolClass(rowIndex, colIndex)}"
                       class:cell-active={rowIndex === activeRow && colIndex === activeCol}
                       disabled={disabled}
-                      title={`Pin ${colIndex + 1}, vector ${rowIndex + 1}`}
+                      title={testCellTitle(rowIndex, colIndex)}
                       onclick={() => selectCell(rowIndex, colIndex)}
-                    >{(cell || "X").toUpperCase()}</button>
+                    >{displayCell(rowIndex, colIndex)}</button>
                   </td>
                 {/each}
               </tr>
@@ -568,19 +730,54 @@
         <div class="test-error">{testError}</div>
       {/if}
       {#if testResult}
+        <div class="test-result-strip">
+          <div class="result-status">
+            <span class="result-badge {testResult.pass ? "result-pass" : "result-fail"}">{testResult.pass ? "PASS" : "FAIL"}</span>
+            <span class="result-count">{testResult.vectorCount} vector{testResult.vectorCount === 1 ? "" : "s"} × {testResult.pinCount} pins</span>
+            {#if testResult.errors > 0}
+              <span class="result-errors">{testResult.errors} error{testResult.errors === 1 ? "" : "s"}</span>
+            {/if}
+            {#if measuredView}
+              <span class="read-only-note">read-only</span>
+            {/if}
+          </div>
+          <div class="result-controls">
+            <span id="logic-result-view-label" class="sr-only">View</span>
+            <span class="result-view-control" title="Measured view is read-only; switch to Expected to edit vector symbols">
+              <Segment
+                value={resultView}
+                onValueChange={onResultViewChange}
+                name="logic-result-view"
+                labelledby="logic-result-view-label"
+                padding="p-0.5"
+                gap="gap-0.5"
+                rounded="rounded"
+                indicatorRounded="rounded"
+              >
+                <Segment.Item value="expected" classes="result-view-segment-item">Expected</Segment.Item>
+                <Segment.Item value="measured" classes="result-view-segment-item">Measured</Segment.Item>
+              </Segment>
+            </span>
+            <button type="button" class="btn preset-tonal text-xs px-2 py-1 flex items-center justify-center gap-1 copy-results-button" onclick={copyTestResults}>
+              {#if resultsCopied}
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+                Copied
+              {:else}
+                Copy results
+              {/if}
+            </button>
+          </div>
+        </div>
         {#if failureSummary.length > 0}
           <div class="failure-list">
             {#each failureSummary as failure}
               <div>{failure}</div>
             {/each}
             {#if testResult.errors > failureSummary.length}
-              <div>…and {testResult.errors - failureSummary.length} more mismatch{testResult.errors - failureSummary.length === 1 ? "" : "es"}; inspect the red cells below.</div>
+              <div>…and {testResult.errors - failureSummary.length} more mismatch{testResult.errors - failureSummary.length === 1 ? "" : "es"}; inspect the red cells in the vector table.</div>
             {/if}
           </div>
         {/if}
-        <div class="test-result-box">
-          <LogicTestGrid result={testResult} />
-        </div>
       {/if}
     </section>
   </div>
@@ -798,6 +995,15 @@
     color: #dc2626;
     font-weight: 700;
   }
+  .cell-test-fail {
+    background: rgba(220, 38, 38, 0.2);
+    border-color: rgba(220, 38, 38, 0.55);
+    color: #dc2626;
+    font-weight: 700;
+  }
+  .cell-measured {
+    font-weight: 700;
+  }
   .test-row {
     margin-top: 7px;
     margin-bottom: 0;
@@ -808,6 +1014,9 @@
   }
   .failure-list {
     margin-top: 7px;
+    max-height: 98px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     border: 1px solid rgba(220, 38, 38, 0.25);
     background: rgba(220, 38, 38, 0.08);
     color: #dc2626;
@@ -817,13 +1026,71 @@
     font-size: 10px;
     line-height: 1.45;
   }
-  .test-result-box {
-    height: 260px;
-    margin-top: 8px;
+  .test-result-strip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 7px;
+    margin-top: 7px;
     border: 1px solid var(--modal-border-color);
     border-radius: 5px;
-    overflow: hidden;
+    padding: 5px 7px;
+    font-size: 11px;
   }
+  .result-badge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+  }
+  .result-pass {
+    background: rgba(34, 197, 94, 0.12);
+    border: 1px solid rgba(34, 197, 94, 0.3);
+    color: #16a34a;
+  }
+  .result-fail, .result-errors {
+    background: rgba(220, 38, 38, 0.1);
+    border: 1px solid rgba(220, 38, 38, 0.25);
+    color: #dc2626;
+  }
+  .result-errors {
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-weight: 600;
+  }
+  .result-count { opacity: 0.7; white-space: nowrap; }
+  .read-only-note {
+    color: var(--caution-text);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .result-status {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 7px;
+  }
+  .result-controls {
+    flex: none;
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .result-view-control {
+    display: inline-flex;
+    min-width: 0;
+  }
+  :global(.result-view-segment-item) {
+    padding: 2px 7px;
+    font-size: 10px;
+    line-height: 1rem;
+  }
+  .copy-tsv-button { min-width: 82px; }
+  .copy-results-button { min-width: 92px; }
   @media (max-width: 980px) {
     .logic-editor-columns { grid-template-columns: 1fr; }
     .dip-diagram { max-height: 220px; }

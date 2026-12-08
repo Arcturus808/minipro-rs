@@ -3,6 +3,8 @@
 @import "@skeletonlabs/skeleton/themes/cerberus";
 @import "@skeletonlabs/skeleton/optional/presets";
 
+@source "../node_modules/@skeletonlabs/skeleton-svelte/dist";
+
 @custom-variant dark (&:is(.dark *));
 
 /* Hack font — open source monospace from source-foundry.org */

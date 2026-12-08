@@ -225,7 +225,7 @@ GUI ICSP connector wiring diagram crop, light theme, region capture. Pure
 reference UI — select `ATMEGA328P` (the wiring labels are per-device) and
 open the ICSP section. No chip seating or operations involved.
 
-### `custom_chip_entries.png` (1122×782)
+### `custom_chip_entries.png` (1122×822)
 
 GUI Custom Device Entries editor modal, light theme, region capture of the
 full modal including the footer. The labeled memory/logic overlay paths

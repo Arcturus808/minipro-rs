@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { Segment } from "@skeletonlabs/skeleton-svelte";
   import { deselectDevice, selectDevice as selectDeviceStore } from "../stores/device";
   import { doChipId } from "../stores/operations";
   import {
@@ -187,6 +188,10 @@
     errors = [];
     warnings = [];
     if (kind === "logic" && logicRows.length === 0) resetLogicForm();
+  }
+
+  function onEntryKindChange(details: { value: string | null }) {
+    if (details.value === "memory" || details.value === "logic") setEntryKind(details.value);
   }
 
   function resetClone(query = "") {
@@ -736,7 +741,8 @@
           {/if}
         </aside>
 
-        <main class="editor-main">
+        <div class="editor-right">
+          <main class="editor-main">
           {#if importPreview}
             <div class="text-sm font-semibold">Import preview ({importPreview.database}) — {importPath.split(/[\\/]/).pop()}</div>
             <p class="text-[13px] opacity-75 mt-1 leading-relaxed">
@@ -770,12 +776,6 @@
               <div class="notice error">{#each errors as e}<div>{e}</div>{/each}</div>
             {/if}
 
-            <div class="flex items-center gap-2 mt-4 pt-3 border-t border-surface-200-800">
-              <button class="btn preset-filled-primary-500 text-sm px-4 py-2" disabled={importing || importableCount === 0} onclick={confirmImport}>
-                {importing ? "Importing…" : `Import ${importableCount} entr${importableCount === 1 ? "y" : "ies"}`}
-              </button>
-              <button class="btn preset-tonal text-sm px-3 py-2 ml-auto" disabled={importing} onclick={cancelImport}>Cancel</button>
-            </div>
           {:else}
           {#if fileWarnings.length > 0}
             <div class="notice caution">{#each fileWarnings as w}<div>{w}</div>{/each}</div>
@@ -783,11 +783,21 @@
 
           {#if mode === 'clone'}
             <div class="flex items-center gap-2 mb-3 text-xs">
-              <span class="font-semibold">Entry type</span>
-              <div class="flex gap-1" role="group" aria-label="Custom entry type">
-                <button type="button" class="btn {entryKind === 'memory' ? 'preset-tonal-primary' : 'preset-tonal'} text-xs px-3 py-1" onclick={() => setEntryKind('memory')}>Memory device</button>
-                <button type="button" class="btn {entryKind === 'logic' ? 'preset-tonal-primary' : 'preset-tonal'} text-xs px-3 py-1" onclick={() => setEntryKind('logic')}>Logic test vectors</button>
-              </div>
+              <span id="custom-entry-kind-label" class="font-semibold">Entry type</span>
+              <Segment
+                value={entryKind}
+                onValueChange={onEntryKindChange}
+                name="custom-entry-kind"
+                labelledby="custom-entry-kind-label"
+                padding="p-0.5"
+                gap="gap-0.5"
+                rounded="rounded"
+                indicatorRounded="rounded"
+                classes="entry-kind-segment"
+              >
+                <Segment.Item value="memory" classes="entry-kind-segment-item">Memory device</Segment.Item>
+                <Segment.Item value="logic" classes="entry-kind-segment-item">Logic test vectors</Segment.Item>
+              </Segment>
             </div>
           {/if}
           <div class={entryKind === 'logic' ? "grid grid-cols-1 md:grid-cols-4 gap-3" : "grid grid-cols-1 md:grid-cols-2 gap-3"}>
@@ -944,34 +954,47 @@
           </div>
           {/if}
 
-          {#if errors.length > 0}
-            <div class="notice error">{#each errors as e}<div>{e}</div>{/each}</div>
           {/if}
-          {#if warnings.length > 0}
-            <div class="notice caution">{#each warnings as w}<div>{w}</div>{/each}</div>
-          {/if}
-          {#if status}
-            <div class="notice success">{status}</div>
-          {/if}
-
-          <div class="flex items-center gap-2 mt-4 pt-3 border-t border-surface-200-800">
-            <button class="btn preset-filled-primary-500 text-sm px-4 py-2" disabled={!canSave} onclick={save}>
-              {saving ? "Saving…" : validating ? "Validating…" : mode === 'clone' ? "Create entry" : "Save changes"}
-            </button>
-            {#if mode === 'update'}
-              {#if entryKind === 'logic'}
-                <button class="btn preset-tonal text-sm px-3 py-2" disabled={saving} onclick={duplicateLogicEntry}>
-                  Copy entry
+          </main>
+          <div class="editor-footer">
+            {#if errors.length > 0 || warnings.length > 0 || status}
+              <div class="editor-notices">
+                {#if errors.length > 0}
+                  <div class="notice error">{#each errors as e}<div>{e}</div>{/each}</div>
+                {/if}
+                {#if warnings.length > 0}
+                  <div class="notice caution">{#each warnings as w}<div>{w}</div>{/each}</div>
+                {/if}
+                {#if status}
+                  <div class="notice success">{status}</div>
+                {/if}
+              </div>
+            {/if}
+            <div class="editor-actions">
+            {#if importPreview}
+              <button class="btn preset-filled-primary-500 text-sm px-4 py-2" disabled={importing || importableCount === 0} onclick={confirmImport}>
+                {importing ? "Importing…" : `Import ${importableCount} entr${importableCount === 1 ? "y" : "ies"}`}
+              </button>
+              <button class="btn preset-tonal text-sm px-3 py-2 ml-auto" disabled={importing} onclick={cancelImport}>Cancel</button>
+            {:else}
+              <button class="btn preset-filled-primary-500 text-sm px-4 py-2" disabled={!canSave} onclick={save}>
+                {saving ? "Saving…" : validating ? "Validating…" : mode === 'clone' ? "Create entry" : "Save changes"}
+              </button>
+              {#if mode === 'update'}
+                {#if entryKind === 'logic'}
+                  <button class="btn preset-tonal text-sm px-3 py-2" disabled={saving} onclick={duplicateLogicEntry}>
+                    Copy entry
+                  </button>
+                {/if}
+                <button class="btn preset-tonal-error text-sm px-3 py-2" disabled={saving} onclick={removeEntry}>
+                  Delete entry
                 </button>
               {/if}
-              <button class="btn preset-tonal-error text-sm px-3 py-2" disabled={saving} onclick={removeEntry}>
-                Delete entry
-              </button>
+              <button class="btn preset-tonal text-sm px-3 py-2 ml-auto" onclick={onClose}>Close</button>
             {/if}
-            <button class="btn preset-tonal text-sm px-3 py-2 ml-auto" onclick={onClose}>Close</button>
+            </div>
           </div>
-          {/if}
-        </main>
+        </div>
       </div>
     {/if}
 
@@ -1009,8 +1032,10 @@
   }
   .custom-modal {
     position: relative;
-    width: min(1120px, 96vw);
-    height: min(780px, 92vh);
+    width: 100%;
+    max-width: 1120px;
+    height: 100%;
+    max-height: 820px;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -1086,10 +1111,41 @@
   .import-warn-text { color: var(--caution-text); opacity: 0.95; }
   :global(.dark) .import-badge-error { background: rgba(248, 113, 113, 0.15); border-color: rgba(248, 113, 113, 0.4); color: #f87171; }
   :global(.dark) .import-error-text { color: #f87171; }
+  .editor-right {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
   .editor-main {
+    flex: 1;
     min-height: 0;
     overflow-y: auto;
     padding: 14px;
+  }
+  .editor-footer {
+    flex: none;
+    border-top: 1px solid var(--modal-border-color);
+    background: var(--bg-color);
+  }
+  .editor-notices {
+    max-height: 112px;
+    overflow-y: auto;
+    display: grid;
+    gap: 8px;
+    padding: 8px 14px 0;
+  }
+  .editor-notices .notice { margin-top: 0; }
+  .editor-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+  }
+  :global(.entry-kind-segment-item) {
+    padding: 3px 9px;
+    font-size: 11px;
+    line-height: 1.25rem;
   }
   .field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
   .field span { font-weight: 600; opacity: 0.75; }
@@ -1180,7 +1236,7 @@
     box-shadow: 0 6px 22px rgba(0,0,0,0.3);
   }
   @media (max-width: 760px) {
-    .editor-body { grid-template-columns: 1fr; }
+    .editor-body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
     .entry-list { max-height: 160px; border-right: none; border-bottom: 1px solid var(--modal-border-color); }
   }
 </style>

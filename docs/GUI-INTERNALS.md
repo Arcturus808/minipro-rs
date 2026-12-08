@@ -82,6 +82,14 @@ light-theme surface tint directly while preserving the dark-theme filter
 behavior. Do not reintroduce per-button hover tint classes; tune that single
 override if hover feedback needs adjustment.
 
+Skeleton Svelte component implementations (for example `Segment`) keep utility
+classes inside `node_modules`, which Tailwind v4 does not scan by default.
+`app.css` therefore contains an intentional
+`@source "../node_modules/@skeletonlabs/skeleton-svelte/dist"` entry. Without
+it the component renders but its borders, selection indicator, rounding, and
+contrast states are missing. Do not remove that source entry when pruning
+apparently unused CSS.
+
 ## Store Patterns (CRITICAL)
 
 ### Rule 1: All state lives in writable stores
@@ -272,7 +280,7 @@ gui/
         IcspConnectorDiagram.svelte — ICSP connector diagram (right sidebar; shown when icspMode is "icsp" or "icsp_no_vcc"); renders pin numbering plus per-class signal wiring when a verified table exists
         FuseBitDecoder.svelte   — AVR fuse bit decoder (8-bit grid with named fields, shown in config panel when fuseBitDefs store is non-null)
         LogicTestGrid.svelte    — zoomable color-coded logic test result grid (Ctrl+Scroll zoom, copy-to-clipboard TSV)
-        LogicVectorEditor.svelte — editable logic vector grid with pin-role panel, keyboard/paste bulk entry, row/column operations, and test-before-save
+        LogicVectorEditor.svelte — editable logic vector grid with pin-role panel, keyboard/paste bulk entry, row/column operations, test-before-save, and inline Expected/Measured hardware-result diffing
         IdentifyResults.svelte  — logic IC identify results table (passing matches only, Select/favorite/deselect buttons)
         SettingsPanel.svelte     — theme, defaults, layout reset, custom database directory picker
         ProgressPanel.svelte     — operation progress + cancel
@@ -320,6 +328,16 @@ donor is asynchronous (`get_logic_chip_donor_details`) because the ranked
 row does not carry vectors. Scratch logic creation is valid and primary:
 no donor is required when the entry-kind segment is Logic test vectors.
 
+The entry-kind selector uses Skeleton's `Segment` radio-group component. Use
+the neutral inverse selection indicator rather than filled primary there:
+filled primary remains reserved for forward actions such as Create entry.
+The modal's right side is a fixed-height flex column with a scrollable
+`.editor-main` and a persistent `.editor-footer`; action buttons and current
+validation/status notices stay visible while long vector content scrolls.
+The modal itself fills the padded backdrop up to `max-width: 1120px` and
+`max-height: 820px` rather than using viewport percentages that ignore the
+backdrop padding.
+
 Sidebar grouping must key logical entries by database kind + name. Memory
 and logic overlays are independent namespaces: the same name may legitimately
 exist in both, and merging those rows would make one kind uneditable. Export
@@ -339,6 +357,30 @@ Vector editor invariants:
 - `testLogicVectors` invokes `test_logic_vectors`, not `do_logic_test` —
   the former builds an ephemeral in-memory device so users can test unsaved
   rows without selecting or saving a database entry.
+- Hardware results are projected onto the editable vector table rather than
+  embedding a duplicate `LogicTestGrid` in the modal. The compact result
+  strip uses another neutral `Segment` control for Expected/Measured.
+  Expected mode preserves editing and paints mismatched outputs red;
+  Measured mode is read-only for vector mutations and displays measured
+  output cells as `0`, `1`, `Z`, or `!` (contradictory pull-up/pull-down
+  readings). Tooltips retain the exact expected state and raw pass readings.
+  `Copy results` follows the active result view: expected symbols in Expected
+  mode, measured `0`/`1`/`Z`/`!` output symbols in Measured mode, with `-`
+  mismatch suffixes in either case. Vector/result copy successes use transient
+  button-local `Copied` feedback, as in the terminal log; persistent editor
+  messages are reserved for validation, read-only explanations, and errors.
+  Keep result metadata and the view/copy controls in separate flex groups:
+  the read-only indicator appears only in Measured
+  mode, and flat flexible spacing would otherwise move the segmented control
+  horizontally when it appears.
+- A successful test records a fingerprint of voltage, pin count, and the
+  wire-format rows. If any tested input changes, the result is discarded
+  automatically; this prevents annotations from a previous table shape from
+  surviving donor reloads, geometry edits, or externally refreshed rows.
+- The detailed failure list is secondary diagnostics, not the primary diff.
+  It is capped to twelve detailed lines, height-limited to roughly six
+  visible lines, and scrolls internally so empty-socket or large-vector
+  failures cannot consume the modal.
 - Duplicating an existing custom logic entry keeps the loaded rows and
   switches to clone mode with no donor; save then uses scratch create. Do
   not silently convert that into a donor clone — the copy must preserve the
