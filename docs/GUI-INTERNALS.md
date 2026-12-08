@@ -67,6 +67,29 @@ wraps — relevant to protocol/checksum code), startup/parse performance
 installer/resource bundling — the last only via full `cargo tauri build`,
 which is required during release prep.
 
+## Button hierarchy and hover behavior
+
+Use the Skeleton preset vocabulary rather than per-button hover colors:
+tonal for standard actions, filled primary for the one forward action on a
+surface, tonal warning/error for semantic destructive or recovery actions,
+and plain ghost-style buttons only for true tertiary affordances. Persistent
+dialogs place `Close` bottom-right, separated from commit actions.
+
+Neutral `preset-tonal` has one central correction in `app.css`: Skeleton
+represents its light-theme resting tint as translucent black, so the shared
+brightness-filter hover is a no-op in light mode. The override raises the
+light-theme surface tint directly while preserving the dark-theme filter
+behavior. Do not reintroduce per-button hover tint classes; tune that single
+override if hover feedback needs adjustment.
+
+Skeleton Svelte component implementations (for example `Segment`) keep utility
+classes inside `node_modules`, which Tailwind v4 does not scan by default.
+`app.css` therefore contains an intentional
+`@source "../node_modules/@skeletonlabs/skeleton-svelte/dist"` entry. Without
+it the component renders but its borders, selection indicator, rounding, and
+contrast states are missing. Do not remove that source entry when pruning
+apparently unused CSS.
+
 ## Store Patterns (CRITICAL)
 
 ### Rule 1: All state lives in writable stores
@@ -251,12 +274,13 @@ gui/
         HexViewer.svelte         — hex dump with offset/hex/ascii, save/open/clear, in-place editing, smart diff (Compare button)
         TerminalLog.svelte       — scrollable log panel with copy/clear
         DeviceSelector.svelte    — search + paginated IC list, custom-entry badges/entry points (syncs from external selection via $effect)
-        CustomChipEditor.svelte  — modal custom-chip clone/update/delete editor; all XML mutation stays behind Tauri commands
+        CustomChipEditor.svelte  — unified Custom Device Entries modal (memory clone/update/delete + logic vector create/edit/copy/delete); all XML mutation stays behind Tauri commands
         DiagnosticsPanel.svelte  — overcurrent, calibration, hardware check, firmware update, pin test, chip health check (collapsible; actions render as borderless menu rows via the shared `actionClass` string)
         ZifSocketDiagram.svelte  — ZIF socket placement diagram (right sidebar, below terminal log; shown when icspMode is "zif"); highlights bad pins in red with "PIN N" labels when pin test results are active, good occupied pins in green on pass
         IcspConnectorDiagram.svelte — ICSP connector diagram (right sidebar; shown when icspMode is "icsp" or "icsp_no_vcc"); renders pin numbering plus per-class signal wiring when a verified table exists
         FuseBitDecoder.svelte   — AVR fuse bit decoder (8-bit grid with named fields, shown in config panel when fuseBitDefs store is non-null)
         LogicTestGrid.svelte    — zoomable color-coded logic test result grid (Ctrl+Scroll zoom, copy-to-clipboard TSV)
+        LogicVectorEditor.svelte — editable logic vector grid with pin-role panel, keyboard/paste bulk entry, row/column operations, test-before-save, and inline Expected/Measured hardware-result diffing
         IdentifyResults.svelte  — logic IC identify results table (passing matches only, Select/favorite/deselect buttons)
         SettingsPanel.svelte     — theme, defaults, layout reset, custom database directory picker
         ProgressPanel.svelte     — operation progress + cancel
@@ -273,7 +297,7 @@ gui/
 ```
 
 
-## Custom chip editor
+## Custom device entry editor
 
 `CustomChipEditor.svelte` is a modal owned by `DeviceSelector`, not a
 permanent tab. Entry points: the `+ Custom` button, the empty-search action,
@@ -294,6 +318,81 @@ means preserve, while an empty string means clear. The form prepopulates the
 existing values, so blank user input intentionally sends empty strings in
 update mode. Clone mode sends null for blank fields and core defaults the
 chip ID to zero.
+
+The same modal now branches by `entryKind`. Memory entries keep the donor +
+section + parameter-override form. Logic entries replace those memory-only
+controls with voltage/pin-count metadata and `LogicVectorEditor.svelte`.
+The donor picker is unified across both databases; logic hits self-tag by
+carrying a `LOGIC` section in `CustomDonor.sections`. Selecting a logic
+donor is asynchronous (`get_logic_chip_donor_details`) because the ranked
+row does not carry vectors. Scratch logic creation is valid and primary:
+no donor is required when the entry-kind segment is Logic test vectors.
+
+The entry-kind selector uses Skeleton's `Segment` radio-group component. Use
+the neutral inverse selection indicator rather than filled primary there:
+filled primary remains reserved for forward actions such as Create entry.
+The modal's right side is a fixed-height flex column with a scrollable
+`.editor-main` and a persistent `.editor-footer`; action buttons and current
+validation/status notices stay visible while long vector content scrolls.
+The modal itself fills the padded backdrop up to `max-width: 1120px` and
+`max-height: 820px` rather than using viewport percentages that ignore the
+backdrop padding.
+
+Sidebar grouping must key logical entries by database kind + name. Memory
+and logic overlays are independent namespaces: the same name may legitimately
+exist in both, and merging those rows would make one kind uneditable. Export
+selection carries the same kind prefix across IPC (an internal ASCII unit
+separator encoding); a bare name would export same-named entries from both
+overlays even when only one sidebar row was ticked.
+
+Vector editor invariants:
+
+- Pin roles are editing guidance only, never persisted. Infer them from
+  vector symbols when loading donor/custom rows, but keep `mixed` as the
+  legitimate vendor-shaped input+output column escape hatch.
+- Rows are `string[][]` in the editor and convert only at the invoke
+  boundary (`vectorRowsToWire` / `parseVectorRow`). Pasting accepts TSV,
+  CSV, whitespace rows, contiguous symbol runs, and the editor's own copied
+  header/vector-number column.
+- `testLogicVectors` invokes `test_logic_vectors`, not `do_logic_test` —
+  the former builds an ephemeral in-memory device so users can test unsaved
+  rows without selecting or saving a database entry.
+- Hardware results are projected onto the editable vector table rather than
+  embedding a duplicate `LogicTestGrid` in the modal. The compact result
+  strip uses another neutral `Segment` control for Expected/Measured.
+  Expected mode preserves editing and paints mismatched outputs red;
+  Measured mode is read-only for vector mutations and displays measured
+  output cells as `0`, `1`, `Z`, or `!` (contradictory pull-up/pull-down
+  readings). Tooltips retain the exact expected state and raw pass readings.
+  `Copy results` follows the active result view: expected symbols in Expected
+  mode, measured `0`/`1`/`Z`/`!` output symbols in Measured mode, with `-`
+  mismatch suffixes in either case. Vector/result copy successes use transient
+  button-local `Copied` feedback, as in the terminal log; persistent editor
+  messages are reserved for validation, read-only explanations, and errors.
+  Keep result metadata and the view/copy controls in separate flex groups:
+  the read-only indicator appears only in Measured
+  mode, and flat flexible spacing would otherwise move the segmented control
+  horizontally when it appears.
+- A successful test records a fingerprint of voltage, pin count, and the
+  wire-format rows. If any tested input changes, the result is discarded
+  automatically; this prevents annotations from a previous table shape from
+  surviving donor reloads, geometry edits, or externally refreshed rows.
+- The detailed failure list is secondary diagnostics, not the primary diff.
+  It is capped to twelve detailed lines, height-limited to roughly six
+  visible lines, and scrolls internally so empty-socket or large-vector
+  failures cannot consume the modal.
+- Duplicating an existing custom logic entry keeps the loaded rows and
+  switches to clone mode with no donor; save then uses scratch create. Do
+  not silently convert that into a donor clone — the copy must preserve the
+  exact loaded custom rows and must not inherit donor provenance.
+- The DIP artwork geometry is coupled to the pin-row pitch: rows are 24 px
+  high with a 2 px column gap, so `DIP_ROW_PITCH` is 26 and the SVG pin
+  stubs are centered on those row centerlines. Change row height, column
+  gap, pitch, and stub y positions together or pin alignment drifts. The
+  package must scroll with the pin rows rather than stick in the viewport;
+  decoupling those coordinates breaks alignment on large pin counts. The
+  donor picker is shrink-to-fit; reserving its full multi-row height for a
+  single donor pushed even simple 14-pin logic entries below the fold.
 
 Custom provenance badges are zero-width in the results list: custom names
 use a theme-aware emerald accent, deliberate overrides use amber, and the

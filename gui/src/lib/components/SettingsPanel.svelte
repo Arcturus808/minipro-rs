@@ -137,7 +137,7 @@
   }
 </script>
 
-<button class="btn preset-tonal p-2 flex items-center justify-center hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors" onclick={toggle} title="Settings">
+<button class="btn preset-tonal p-2 flex items-center justify-center" onclick={toggle} title="Settings">
   <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
     <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
     <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
@@ -154,9 +154,8 @@
     tabindex="-1"
   >
     <div class={`rounded-lg shadow-xl w-full max-w-md max-h-[85vh] flex flex-col p-6 border ${isDark ? 'bg-slate-800 text-white border-slate-600' : 'bg-white text-gray-900 border-gray-300'}`}>
-      <div class="flex items-center justify-between pb-6">
+      <div class="pb-6">
         <h2 class="text-lg font-semibold">Settings</h2>
-        <button class="text-sm opacity-60 hover:opacity-100" onclick={close}>Close</button>
       </div>
 
       <div class="overflow-y-auto space-y-6 pr-1">
@@ -260,7 +259,7 @@
       <div class="space-y-3">
         <h3 class={`text-sm font-semibold border-b pb-1 ${isDark ? 'text-gray-200 border-slate-600' : 'text-gray-700 border-gray-300'}`}>Layout</h3>
         <button
-          class="btn preset-tonal text-sm w-full hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+          class="btn preset-tonal text-sm w-full"
           title="Reset panel layout, hex font size and window size to defaults"
           onclick={async () => {
             // Reset panel percentages to defaults
@@ -316,7 +315,7 @@
           {/if}
           <div class="flex gap-2">
             <button
-              class="btn preset-tonal text-xs hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+              class="btn preset-tonal text-xs"
               title="Choose a directory containing infoic.xml and logicic.xml"
               onclick={browseDbDir}
               disabled={dbBusy}
@@ -325,7 +324,7 @@
             </button>
             {#if $settings.customDbDir}
               <button
-                class="btn preset-tonal text-xs hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+                class="btn preset-tonal text-xs"
                 title="Use the built-in database search paths"
                 onclick={resetDbDir}
                 disabled={dbBusy}
@@ -341,7 +340,7 @@
           <div class={`border-t pt-3 mt-1 space-y-2 ${isDark ? 'border-slate-600' : 'border-gray-300'}`}>
             <div class="flex gap-2 items-center">
               <button
-                class="btn preset-tonal text-xs hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+                class="btn preset-tonal text-xs"
                 title="Download the official XGPro archives and generate algorithm.xml + firmware images"
                 onclick={downloadAlgos}
                 disabled={dlBusy}
@@ -349,7 +348,7 @@
                 {dlBusy ? "Downloading…" : "Download algorithm.xml + firmware…"}
               </button>
               <button
-                class="btn preset-tonal text-xs hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+                class="btn preset-tonal text-xs"
                 onclick={openSaveFolder}
                 disabled={dlBusy}
                 title="Open the folder the files are saved to"
@@ -358,7 +357,7 @@
               </button>
               {#if dlBusy}
                 <button
-                  class="btn preset-tonal text-xs hover:bg-primary-500/20 hover:border-primary-500/40 transition-colors"
+                  class="btn preset-tonal text-xs"
                   title="Cancel the download"
                   onclick={cancelDownload}
                 >
@@ -460,6 +459,10 @@
           </p>
         </div>
       </div>
+      </div>
+
+      <div class="flex justify-end pt-4 border-t border-surface-200-800">
+        <button class="btn preset-tonal text-sm px-4 py-2" onclick={close}>Close</button>
       </div>
     </div>
   </div>

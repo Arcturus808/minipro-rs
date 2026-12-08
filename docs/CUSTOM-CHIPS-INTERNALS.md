@@ -122,11 +122,18 @@ evidence that scratch creation is the primary logic workflow:
   `build_logic_span`, with `type="5"` hardcoded (uniform across all 261
   vendor entries), zero-padded vector ids matching vendor formatting, and
   lowercase symbols/voltages normalized (`5v` → `5V`). Pin count is
-  sanity-bounded to 4–64 (vendor corpus spans 8–40).
-- **Clone** copies the donor span verbatim — vectors included — changing
-  only identity attributes and adding `x-donor` provenance. It exists for
-  the variant-relaxation workflow (clone a strict test, mask
-  implementation-specific outputs with `X` for second-source silicon).
+  sanity-bounded to 4–64 (vendor corpus spans 8–40). Voltage is also
+  checked against the firmware logic-test table — only 1.8V, 2.5V, 3.3V,
+  and 5V may be persisted; a syntactically valid but unsupported value
+  such as 4V would otherwise write an entry the parser later rejects.
+- **Clone** copies the donor span verbatim by default — vectors included —
+  changing only identity attributes and adding `x-donor` provenance. M8's
+  edit-in-place clone UI may additionally supply voltage, pin-count, and
+  replacement vector rows; omitted fields still preserve the donor exactly,
+  while supplied rows canonicalize vector id/formatting and are validated
+  before writing. It exists for the variant-relaxation workflow (clone a
+  strict test, mask implementation-specific outputs with `X` for
+  second-source silicon).
 - **Update** rebuilds the span wholesale — per-cell vector editing is
   purely a UI concern, the backend replaces vectors atomically — and
   carries `x-donor` forward automatically. Note semantics match memory
@@ -167,15 +174,64 @@ Results self-tag: `RankedDonor.sections` carries `LOGIC` membership, so
 the merged unified picker needs no schema change to discriminate memory
 from logic donors.
 
-Logic write plans reached the GUI command surface in M7 (no UI yet — M8
-consumes them): `create_logic_chip_entry`, `clone_logic_chip_entry`,
+Logic write plans reached the GUI command surface in M7:
+`create_logic_chip_entry`, `clone_logic_chip_entry`,
 `update_logic_chip_entry`, `rank_logic_chip_donors`, and
 `rank_unified_donors` (merged memory+logic list, self-tagging through
 section membership). Vectors cross IPC as rows of space-separated symbol
-strings — the format the grid editor will naturally produce.
+strings — the format the grid editor naturally produces.
 `delete_custom_chip_entry` gained an optional `database` parameter
 (`infoic`/`logicic`); omitted means `infoic`, so existing memory-only call
-sites are unchanged.
+sites are unchanged. M8 added `get_logic_chip_donor_details` (read-only
+metadata + decoded rows for clone editing) and corrected write-result DTOs
+to report `logicic` for logic writes rather than hardcoding `infoic`.
+
+## Unified editor and in-editor testing (M8)
+
+`CustomChipEditor.svelte` is now the unified "Custom Device Entries" modal.
+`entryKind` is purely client-side UI state (`memory`/`logic`); the overlay
+schema and write plans remain kind-specific. The donor picker always calls
+`rank_unified_donors`: picking a memory donor selects the memory form and
+picking a logic donor fetches `get_logic_chip_donor_details`, then surfaces
+`LogicVectorEditor.svelte`. A clone-mode memory/logic segment control also
+supports scratch logic creation with no donor, the primary retro-repair
+workflow. Existing custom logic entries are editable, deletable, and
+duplicable. Duplication intentionally goes through scratch create with the
+loaded rows rather than inventing provenance — an exact copy of a custom
+entry is not a clone of its original donor.
+
+Pin roles in the vector editor (input/output/clock/GND/VCC/mixed/ignore)
+are editing affordances only and are deliberately NOT persisted in XML —
+the vector symbols themselves carry directions row-by-row, and vendor data
+legitimately mixes input/output classes in one column. Roles guide cell
+validation and keyboard entry; `mixed` is the escape hatch for those
+vendor-shaped columns. Power roles are stricter in the editor than the
+backend corpus rule: once a pin is marked GND/VCC its cells must be G/V in
+every row (the vendor corpus has zero power-column X cells, and power
+cannot disappear mid-sequence without resetting state).
+
+Bulk-entry behavior is part of the data model boundary, not incidental UI:
+rows cross the frontend/backend boundary as one space-separated symbol
+string per vector. The paste parser accepts TSV/CSV/whitespace data,
+expands contiguous symbol runs, preserves empty delimited cells as `X`,
+and strips the `Vec`/`PinN` header plus leading row-number column emitted
+by the editor's own Copy TSV button. Row insert/duplicate/delete/reorder
+and set-column operations mutate the frontend row matrix only; backend
+write plans still replace vector XML atomically.
+
+`test_logic_vectors` is the test-before-save command. It validates the
+rows and voltage, builds a rootless in-memory LOGIC fragment named
+`EditorVectors`, parses it through `parse_logic_device_xml` (the same
+parser path as real database entries), begins a transaction with that
+ephemeral device, and runs `logic_ic_test`. Nothing is written to either
+overlay and no device selection is required. This is why the parser was
+factored out of `search_file`: do not replace it with a hand-built partial
+`Device` — vector decoding, voltage lookup, and package details must stay
+identical to production entries. Failure reporting is projected directly
+onto the editable vector matrix rather than a duplicate embedded grid:
+Expected remains editable while Measured is read-only and displays measured
+`0`/`1`/`Z`/`!` output states. Copied results follow the active view and
+use a trailing `-` suffix to mark mismatched output cells.
 
 ## Tauri command surface (M2)
 

@@ -2648,6 +2648,18 @@ pub struct LogicCloneSpec {
     pub group: String,
     pub name: String,
     pub note: Option<String>,
+    /// Optional supply-voltage override (`None` copies the donor). The
+    /// clone-then-relax workflow often targets same-pinout parts with a
+    /// different rated voltage.
+    pub voltage: Option<String>,
+    /// Optional pin-count override (`None` copies the donor). Supplying
+    /// this without replacement vectors is valid only when the donor rows
+    /// already have the new width.
+    pub pins: Option<usize>,
+    /// Optional replacement vector rows. The UI sends these whenever the
+    /// user edits the cloned table; `None` preserves the donor span's
+    /// vector XML byte-for-byte.
+    pub vectors: Option<Vec<Vec<char>>>,
 }
 
 fn normalize_logic_symbols(rows: &[Vec<char>]) -> Vec<Vec<char>> {
@@ -2677,6 +2689,53 @@ fn normalize_logic_voltage(raw: &str) -> Result<String, String> {
     Ok(format!("{num}V"))
 }
 
+/// Logic testing supports only the firmware's four VCC entries. Validate
+/// at the write boundary rather than persisting an entry the device parser
+/// will later reject as unusable.
+fn validate_logic_voltage_supported(voltage: &str) -> Result<(), String> {
+    if crate::device::lookup_voltage(crate::device::LOGIC_VCC_VOLTAGES, voltage).is_some() {
+        return Ok(());
+    }
+    Err(format!(
+        "unsupported logic supply voltage '{voltage}' — valid values: {}",
+        crate::device::voltage_table_names(crate::device::LOGIC_VCC_VOLTAGES)
+    ))
+}
+
+/// Editable fields of a logic donor entry for the vector editor. Rows
+/// decode to symbols in document order; the donor span itself stays in the
+/// base database and is never mutated.
+#[derive(Debug, Clone)]
+pub struct LogicDonorDetails {
+    pub name: String,
+    pub group: String,
+    pub voltage: String,
+    pub pins: usize,
+    pub note: Option<String>,
+    pub rows: Vec<Vec<char>>,
+}
+
+/// Extract a logic donor's metadata and vector table from base database
+/// text. `donor_name` follows the same comma-separated alias matching as
+/// cloning.
+pub fn logic_donor_details(base: &str, donor_name: &str) -> Result<LogicDonorDetails, String> {
+    let (span, group) = extract_donor_span(base, "LOGIC", donor_name)
+        .ok_or_else(|| format!("source device '{donor_name}' not found in the logic database"))?;
+    let voltage = span_attr(&span, b"voltage")
+        .ok_or_else(|| format!("logic donor '{donor_name}' has no voltage attribute"))?;
+    let pins = span_attr(&span, b"pins")
+        .and_then(|v| v.parse::<usize>().ok())
+        .ok_or_else(|| format!("logic donor '{donor_name}' has no valid pins attribute"))?;
+    Ok(LogicDonorDetails {
+        name: span_attr(&span, b"name").unwrap_or_else(|| donor_name.to_string()),
+        group,
+        voltage,
+        pins,
+        note: span_attr(&span, b"note"),
+        rows: parse_vector_rows(&span),
+    })
+}
+
 /// Normalized and validated pieces of a [`LogicEntrySpec`], factored out
 /// so create and update share one validation path.
 struct ValidatedLogicSpec {
@@ -2697,6 +2756,7 @@ fn validate_logic_spec(spec: &LogicEntrySpec) -> Result<ValidatedLogicSpec, Stri
     }
     let aliases = split_aliases(&spec.name)?;
     let voltage = normalize_logic_voltage(&spec.voltage)?;
+    validate_logic_voltage_supported(&voltage)?;
     if !(4..=64).contains(&spec.pins) {
         return Err(format!(
             "pin count {} is outside the supported range 4–64",
@@ -2750,6 +2810,56 @@ fn build_logic_span(
     }
     body.push_str("\n      ");
     build_span(&attrs, &body)
+}
+
+/// Replace every `<vector>` element in a logic `<ic>` span while preserving
+/// the `<ic>` attributes and any non-vector children. Replacement rows use
+/// the canonical id/format `build_logic_span` produces; vector elements carry
+/// no semantic attributes beyond that row id in the vendor corpus. The scan
+/// mirrors `parse_vector_rows`; malformed input falls back to the
+/// best-effort cut rather than inventing XML.
+fn replace_logic_vectors(span: &str, rows: &[Vec<char>]) -> String {
+    let Some((attrs, body, _)) = parse_span(span) else {
+        return span.to_string();
+    };
+    let mut extras = String::new();
+    let mut rest = body.as_str();
+    while let Some(start) = rest.find("<vector") {
+        extras.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let Some(open_end) = tail.find('>') else {
+            extras.push_str(tail);
+            rest = "";
+            break;
+        };
+        if tail[..open_end].trim_end().ends_with('/') {
+            rest = &tail[open_end + 1..];
+            continue;
+        }
+        let Some(close) = tail.find("</vector>") else {
+            extras.push_str(tail);
+            rest = "";
+            break;
+        };
+        rest = &tail[close + "</vector>".len()..];
+    }
+    extras.push_str(rest);
+
+    let mut new_body = String::new();
+    for (idx, row) in rows.iter().enumerate() {
+        let syms: Vec<String> = row.iter().map(|c| c.to_string()).collect();
+        new_body.push_str(&format!(
+            "\n        <vector id=\"{idx:02}\"> {} </vector>",
+            syms.join(" ")
+        ));
+    }
+    let extras = extras.trim();
+    if !extras.is_empty() {
+        new_body.push_str("\n        ");
+        new_body.push_str(extras);
+    }
+    new_body.push_str("\n      ");
+    build_span(&attrs, &new_body)
 }
 
 /// Prepare creation of a custom logic entry from scratch — no donor.
@@ -2809,17 +2919,58 @@ pub fn prepare_clone_logic(
                 spec.donor
             )
         })?;
-    let mut edits = vec![("name", spec.name.trim()), ("x-donor", spec.donor.as_str())];
+    let donor_voltage = span_attr(&donor_span, b"voltage")
+        .ok_or_else(|| format!("logic donor '{}' has no voltage attribute", spec.donor))?;
+    let donor_pins = span_attr(&donor_span, b"pins")
+        .and_then(|v| v.parse::<usize>().ok())
+        .ok_or_else(|| format!("logic donor '{}' has no valid pins attribute", spec.donor))?;
+    let pins = spec.pins.unwrap_or(donor_pins);
+    if !(4..=64).contains(&pins) {
+        return Err(format!(
+            "pin count {pins} is outside the supported range 4–64"
+        ));
+    }
+    let voltage = match spec.voltage.as_deref() {
+        Some(v) => normalize_logic_voltage(v)?,
+        None => donor_voltage,
+    };
+    validate_logic_voltage_supported(&voltage)?;
+    let rows = match spec.vectors.as_ref() {
+        Some(rows) => normalize_logic_symbols(rows),
+        None => parse_vector_rows(&donor_span),
+    };
+    let vector_report = validate_logic_vectors(pins, &rows);
+    if !vector_report.errors.is_empty() {
+        return Err(vector_report.errors.join("; "));
+    }
+
+    let pins_text = pins.to_string();
+    let mut edits = vec![
+        ("name", spec.name.trim()),
+        ("x-donor", spec.donor.as_str()),
+        ("voltage", voltage.as_str()),
+        ("pins", pins_text.as_str()),
+    ];
     if let Some(note) = spec
         .note
         .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty())
     {
+        validate_text_field("note", note)?;
         edits.push(("note", note));
     }
-    let span = edit_span_attrs(&donor_span, &edits);
-    let warnings = base_alias_warnings(base, "LOGIC", &aliases);
+    let edited = edit_span_attrs(&donor_span, &edits);
+    // Without replacement rows the donor vector XML remains byte-for-byte
+    // intact. Once the user edits rows, ids/formatting normalize to the same
+    // canonical shape scratch-created entries use.
+    let span = if spec.vectors.is_some() {
+        replace_logic_vectors(&edited, &rows)
+    } else {
+        edited
+    };
+    let mut warnings = vector_report.warnings;
+    warnings.extend(base_alias_warnings(base, "LOGIC", &aliases));
     let out = insert_checked(overlay.to_string(), "LOGIC", &spec.group, &span)?;
     let entry = entry_from_span("LOGIC", &spec.group, &span)
         .ok_or_else(|| "internal error: cloned entry has no name".to_string())?;
@@ -4077,6 +4228,10 @@ mod sharing_tests {
         spec.voltage = "five".into();
         assert!(prepare_create_logic(&base, skeleton(true), &spec).is_err());
         let mut spec = nand_spec();
+        spec.voltage = "4V".into();
+        let err = prepare_create_logic(&base, skeleton(true), &spec).unwrap_err();
+        assert!(err.contains("unsupported logic supply voltage"), "{err}");
+        let mut spec = nand_spec();
         spec.pins = 200;
         assert!(prepare_create_logic(&base, skeleton(true), &spec).is_err());
     }
@@ -4102,6 +4257,9 @@ mod sharing_tests {
             group: "TEST".into(),
             name: "ZZT7400-RELAXED".into(),
             note: Some("relaxed for GAL replacement".into()),
+            voltage: None,
+            pins: None,
+            vectors: None,
         };
         let plan = prepare_clone_logic(&base, skeleton(true), &spec).unwrap();
         assert!(xml_is_well_formed(&plan.text), "{}", plan.text);
@@ -4124,6 +4282,57 @@ mod sharing_tests {
     }
 
     #[test]
+    fn logic_donor_details_reads_metadata_and_vectors() {
+        let base = logic_base_fixture();
+        let details = logic_donor_details(&base, "7400").unwrap();
+        assert_eq!(details.group, "Logic Ic");
+        assert_eq!(details.voltage, "5V");
+        assert_eq!(details.pins, 14);
+        assert_eq!(details.rows.len(), 2);
+        assert_eq!(details.rows[0][2], 'H');
+        assert_eq!(details.rows[0][6], 'G');
+        assert_eq!(details.rows[0][13], 'V');
+    }
+
+    #[test]
+    fn clone_logic_can_replace_vectors_voltage_and_pin_count() {
+        let base = logic_base_fixture();
+        let edited = nand_spec();
+        let spec = LogicCloneSpec {
+            donor: "7400".into(),
+            group: "TEST".into(),
+            name: "ZZT7400-33V".into(),
+            note: None,
+            voltage: Some("3.3V".into()),
+            pins: Some(14),
+            vectors: Some(edited.vectors.clone()),
+        };
+        let plan = prepare_clone_logic(&base, skeleton(true), &spec).unwrap();
+        assert!(xml_is_well_formed(&plan.text), "{}", plan.text);
+        assert!(plan.text.contains("voltage=\"3.3V\""), "{}", plan.text);
+        assert!(plan.text.contains("x-donor=\"7400\""), "{}", plan.text);
+        let entries = list_entries(&plan.text);
+        let rows = parse_vector_rows(&entries[0].span);
+        assert_eq!(rows, edited.vectors);
+    }
+
+    #[test]
+    fn clone_logic_rejects_unsupported_voltage_override() {
+        let base = logic_base_fixture();
+        let spec = LogicCloneSpec {
+            donor: "7400".into(),
+            group: "TEST".into(),
+            name: "ZZT7400-4V".into(),
+            note: None,
+            voltage: Some("4V".into()),
+            pins: None,
+            vectors: None,
+        };
+        let err = prepare_clone_logic(&base, skeleton(true), &spec).unwrap_err();
+        assert!(err.contains("unsupported logic supply voltage"), "{err}");
+    }
+
+    #[test]
     fn clone_logic_missing_donor_errors() {
         let base = logic_base_fixture();
         let spec = LogicCloneSpec {
@@ -4131,6 +4340,9 @@ mod sharing_tests {
             group: "TEST".into(),
             name: "ZZTPLA".into(),
             note: None,
+            voltage: None,
+            pins: None,
+            vectors: None,
         };
         let err = prepare_clone_logic(&base, skeleton(true), &spec).unwrap_err();
         assert!(err.contains("82S100"), "{err}");
@@ -4149,6 +4361,9 @@ mod sharing_tests {
             group: "TEST".into(),
             name: "ZZT7400".into(),
             note: None,
+            voltage: None,
+            pins: None,
+            vectors: None,
         };
         let plan = prepare_clone_logic(&base, skeleton(true), &spec).unwrap();
         let entries = list_entries(&plan.text);
@@ -4172,6 +4387,9 @@ mod sharing_tests {
             group: "TEST".into(),
             name: "ZZT7400".into(),
             note: None,
+            voltage: None,
+            pins: None,
+            vectors: None,
         };
         let plan = prepare_clone_logic(&base, skeleton(true), &clone).unwrap();
         // Relax: mask gate-3 output (pin 11, index 10) with X in both rows.

@@ -911,6 +911,26 @@ fn parse_logic_vectors(xml: &str, name: &str, pin_count: u8) -> Result<(Option<V
     ))
 }
 
+/// Parse one logic device, including its `<vector>` rows, directly from
+/// logic-database XML text. This is the in-memory equivalent of searching
+/// `logicic.xml`; callers use it for ephemeral editor-test entries that must
+/// not be written into any database before hardware validation.
+pub fn parse_logic_device_xml(
+    xml: &str,
+    name: &str,
+    model: ProgrammerModel,
+) -> Result<Option<Device>> {
+    let configs = parse_configs(xml)?;
+    let mut device = parse_ic(xml, name, model, true, &configs)?;
+    if let Some(ref mut dev) = device {
+        let pin_count = dev.package_details.pin_count;
+        let (vectors, count) = parse_logic_vectors(xml, name, pin_count)?;
+        dev.vectors = vectors;
+        dev.vector_count = count;
+    }
+    Ok(device)
+}
+
 /// Search `src` for a device with the given name. Returns `None` if not found.
 fn search_file(
     src: &DbSource,
@@ -919,20 +939,11 @@ fn search_file(
     is_logic: bool,
 ) -> Result<Option<Device>> {
     let xml = src.load()?;
-    // Pass 1: collect all <config> entries
-    let configs = parse_configs(&xml)?;
-    // Pass 2: find the <ic> entry
-    let mut device = parse_ic(&xml, name, model, is_logic, &configs)?;
-    // Pass 3 (logic ICs only): parse <vector> child elements for test vectors
     if is_logic {
-        if let Some(ref mut dev) = device {
-            let pin_count = dev.package_details.pin_count;
-            let (vectors, count) = parse_logic_vectors(&xml, name, pin_count)?;
-            dev.vectors = vectors;
-            dev.vector_count = count;
-        }
+        return parse_logic_device_xml(&xml, name, model);
     }
-    Ok(device)
+    let configs = parse_configs(&xml)?;
+    parse_ic(&xml, name, model, false, &configs)
 }
 
 fn collect_names(
@@ -2175,6 +2186,25 @@ mod tests {
             err.to_string().contains("unknown voltage '6V'"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn parse_logic_device_xml_reads_ephemeral_editor_fragment() {
+        // `test_logic_vectors` builds this rootless in-memory fragment for
+        // editor-held rows; it must parse exactly like a logicic.xml entry.
+        let xml = concat!(
+            "<database type=\"LOGIC\"><manufacturer name=\"Editor\">",
+            "<ic name=\"EditorVectors\" type=\"5\" voltage=\"3.3V\" pins=\"14\">",
+            "<vector id=\"00\">0 H 0 H 0 H G H 0 H 0 H 0 V</vector>",
+            "</ic></manufacturer></database>"
+        );
+        let dev = parse_logic_device_xml(xml, "EditorVectors", ProgrammerModel::T48)
+            .unwrap()
+            .expect("ephemeral editor entry should parse");
+        assert_eq!(dev.chip_type, crate::device::ChipType::Logic as u32);
+        assert_eq!(dev.voltages.vcc, 0x01);
+        assert_eq!(dev.vector_count, 1);
+        assert_eq!(dev.vectors.as_ref().map(Vec::len), Some(14));
     }
 
     // ── find_devices_by_chip_id tests ──────────────────────────────────────

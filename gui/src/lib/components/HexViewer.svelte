@@ -1291,7 +1291,7 @@
             </select>
           </label>
           <button
-            class="px-2 py-1 rounded bg-primary-600 text-white hover:bg-primary-700 transition-colors"
+            class="btn preset-tonal px-2 py-1 text-xs"
             onclick={() => {
               const result = trimTrailing(eraseValue);
               if (result !== null) {
@@ -1317,7 +1317,7 @@
             />
             <button
               id="pad-btn"
-              class="px-2 py-1 rounded bg-primary-600 text-white hover:bg-primary-700 transition-colors"
+              class="btn preset-tonal px-2 py-1 text-xs"
               onclick={() => {
                 const ts = parseInt(padTargetSize, padTargetSize.startsWith("0x") ? 16 : 10);
                 if (isNaN(ts) || ts <= 0) {
