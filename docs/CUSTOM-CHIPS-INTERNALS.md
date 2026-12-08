@@ -227,9 +227,11 @@ ephemeral device, and runs `logic_ic_test`. Nothing is written to either
 overlay and no device selection is required. This is why the parser was
 factored out of `search_file`: do not replace it with a hand-built partial
 `Device` — vector decoding, voltage lookup, and package details must stay
-identical to production entries. Failure reporting is per-vector/per-pin
-in the editor plus the existing color-coded `LogicTestGrid` measurement
-grid.
+identical to production entries. Failure reporting is projected directly
+onto the editable vector matrix rather than a duplicate embedded grid:
+Expected remains editable while Measured is read-only and displays measured
+`0`/`1`/`Z`/`!` output states. Copied results follow the active view and
+use a trailing `-` suffix to mark mismatched output cells.
 
 ## Tauri command surface (M2)
 
