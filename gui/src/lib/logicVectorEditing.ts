@@ -89,6 +89,27 @@ export function vectorSelectionIsFullColumns(selection: VectorSelectionRange, ro
   return selection.top === 0 && selection.bottom === rowCount - 1;
 }
 
+export function normalizePasteMatrix(matrix: string[][]): string[][] {
+  const width = Math.max(0, ...matrix.map((row) => row.length));
+  return matrix.map((row) => Array.from({ length: width }, (_, i) => row[i] ?? ""));
+}
+
+export function fitPasteMatrixToSelection(matrix: string[][], rowCount: number, colCount: number): string[][] {
+  if (matrix.length === 0 || rowCount <= 0 || colCount <= 0) return [];
+  const source = normalizePasteMatrix(matrix);
+  const sourceWidth = source[0]?.length ?? 0;
+  if (sourceWidth === 0) return [];
+  const repeatRows = rowCount % source.length === 0;
+  const repeatCols = colCount % sourceWidth === 0;
+  return Array.from({ length: rowCount }, (_, row) =>
+    Array.from({ length: colCount }, (_, col) => {
+      const sourceRow = repeatRows ? row % source.length : row;
+      const sourceCol = repeatCols ? col % sourceWidth : col;
+      return source[sourceRow]?.[sourceCol] ?? "";
+    }),
+  );
+}
+
 export function cloneVectorRows(rows: string[][]): string[][] {
   return rows.map((row) => [...row]);
 }

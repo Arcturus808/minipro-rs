@@ -230,9 +230,13 @@ Vector selection is a single contiguous rectangle rather than a multi-range
 spreadsheet model. Row and column selections are represented as full-width or
 full-height rectangles, keeping hit-testing and clipping uniform. Ctrl+C
 copies only the selected rectangle as a bare symbol matrix, while Copy table
-is the explicit whole-table export with headers/vector numbers. Paste still
-anchors at the active cell rather than the selection until range-aware paste
-is implemented and tested.
+is the explicit whole-table export with headers/vector numbers. Multi-cell
+selections constrain paste: one copied cell fills the selection, exact-size
+multiples tile without partial repetition, and other sources paste once from
+the top-left clipped to the selection. With only one active cell, the legacy
+permissive anchor behavior remains: full-width rows align to pin 1 and pasted
+matrices may append rows. Ragged paste rows leave holes unchanged rather than
+inventing symbols.
 
 `test_logic_vectors` is the test-before-save command. It validates the
 rows and voltage, builds a rootless in-memory LOGIC fragment named

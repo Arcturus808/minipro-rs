@@ -14,6 +14,7 @@
     cloneVectorDocument,
     commitVectorTransaction,
     emptyVectorHistory,
+    fitPasteMatrixToSelection,
     newVectorRow,
     normalizeVectorSelection,
     produceVectorDocument,
@@ -24,9 +25,10 @@
     vectorDocumentsEqual,
     vectorRowsEqual,
     vectorSelectionContains,
-  vectorSelectionEdges,
+    vectorSelectionEdges,
     vectorSelectionIsFullColumns,
     vectorSelectionIsFullRows,
+    vectorSelectionIsSingleCell,
     type VectorCellCoord,
     type VectorDocument,
     type VectorHistory,
@@ -296,6 +298,14 @@
     const active = { row: activeRow, col: activeCol };
     selectionAnchorCoord = active;
     selectionFocusCoord = active;
+    selectionKind = "cell";
+  }
+
+  function selectPastedRectangle(top: number, left: number, bottom: number, right: number) {
+    selectionAnchorCoord = { row: top, col: left };
+    selectionFocusCoord = { row: bottom, col: right };
+    activeRow = bottom;
+    activeCol = right;
     selectionKind = "cell";
   }
 
@@ -590,8 +600,23 @@
     if (numberedRows) matrix = matrix.map((row) => row.slice(1));
     matrix = matrix.map(expandPasteRow);
 
-    const fullRows = matrix.every((row) => row.length >= pins);
-    const startCol = fullRows ? 0 : activeCol;
+    const targetSelection = selectionRange && !vectorSelectionIsSingleCell(selectionRange) ? selectionRange : null;
+    const targetCellCount = targetSelection
+      ? (targetSelection.bottom - targetSelection.top + 1) * (targetSelection.right - targetSelection.left + 1)
+      : 0;
+    let startRow = activeRow;
+    let startCol = activeCol;
+    if (targetSelection) {
+      matrix = fitPasteMatrixToSelection(
+        matrix,
+        targetSelection.bottom - targetSelection.top + 1,
+        targetSelection.right - targetSelection.left + 1,
+      );
+      startRow = targetSelection.top;
+      startCol = targetSelection.left;
+    } else if (matrix.every((row) => row.length >= pins)) {
+      startCol = 0;
+    }
     const widestRow = Math.max(...matrix.map((row) => row.length));
 
     let written = 0;
@@ -599,31 +624,37 @@
     let typeMismatch = 0;
     let clipped = false;
     commitVectorEdit("paste vector data", (draft) => {
-      while (draft.rows.length < activeRow + matrix.length) {
+      while (draft.rows.length < startRow + matrix.length) {
         draft.rows.push(newVectorRow(pins, draft.pinTypes));
       }
       for (let r = 0; r < matrix.length; r++) {
         for (let c = 0; c < matrix[r].length; c++) {
           const targetCol = startCol + c;
           if (targetCol >= pins) { clipped = true; continue; }
-          let sym = (matrix[r][c][0] ?? "X").toUpperCase();
+          const token = matrix[r][c];
+          if (!token) continue;
+          let sym = (token[0] ?? "X").toUpperCase();
           if (!VALID_SYMBOLS.has(sym)) {
             unknown++;
             sym = "X";
           }
           if (!validLogicSymbolForRole(pinTypes[targetCol], sym)) typeMismatch++;
-          draft.rows[activeRow + r][targetCol] = sym;
+          draft.rows[startRow + r][targetCol] = sym;
           written++;
         }
       }
     });
-    activeRow = Math.min(rows.length - 1, activeRow + matrix.length - 1);
-    activeCol = Math.min(pins - 1, startCol + widestRow - 1);
-    collapseSelectionToActive();
+    const bottomRow = Math.min(rows.length - 1, startRow + matrix.length - 1);
+    const rightCol = Math.min(pins - 1, startCol + widestRow - 1);
+    selectPastedRectangle(startRow, startCol, bottomRow, rightCol);
     const pasteWarnings: string[] = [];
     if (unknown) pasteWarnings.push(`${unknown} unknown symbol${unknown === 1 ? "" : "s"} became X`);
     if (typeMismatch) pasteWarnings.push(`${typeMismatch} conflict${typeMismatch === 1 ? "" : "s"} with pin roles`);
     if (clipped) pasteWarnings.push("extra columns were clipped");
+    if (targetSelection && written < targetCellCount) {
+      const unchanged = targetCellCount - written;
+      pasteWarnings.push(`${unchanged} selected cell${unchanged === 1 ? "" : "s"} left unchanged`);
+    }
     editorMessage = pasteWarnings.length > 0
       ? `Pasted ${written} cell${written === 1 ? "" : "s"}; ${pasteWarnings.join("; ")}.`
       : "";
@@ -852,7 +883,7 @@
     <div class="space-y-1">
       <p>Each row applies its input symbols, pulses any C pins, then measures output symbols. There is no reset between rows: sequential logic state persists into the next row.</p>
       <p>The programmer runs the complete sequence twice — once with output pull-ups and once with pull-downs to detect Z — so stateful tests must also pass when the second pass starts from the first pass's end state.</p>
-      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Ctrl+C copies the selected rectangle; Copy table copies everything. Paste TSV/CSV spreadsheet rows with Ctrl+V. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
+      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Ctrl+C copies the selected rectangle; Copy table copies everything. Paste TSV/CSV spreadsheet rows with Ctrl+V; a single copied cell fills the selected rectangle, and exact-size multiples tile. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
     </div>
   </details>
 

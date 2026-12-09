@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   commitVectorTransaction,
   emptyVectorHistory,
+  fitPasteMatrixToSelection,
   newVectorRow,
+  normalizePasteMatrix,
   normalizeVectorSelection,
   produceVectorDocument,
   redoVectorTransaction,
@@ -170,6 +172,43 @@ describe("vector selection helpers", () => {
     expect(vectorSelectionIsFullRows(cols, 3)).toBe(false);
     expect(vectorSelectionIsFullColumns(cols, 4)).toBe(true);
     expect(vectorSelectionIsFullColumns(rows, 4)).toBe(false);
+  });
+});
+
+describe("paste matrix fitting", () => {
+  it("normalizes ragged rows using empty cells as paste holes", () => {
+    expect(normalizePasteMatrix([["0", "1"], ["H"]])).toEqual([
+      ["0", "1"],
+      ["H", ""],
+    ]);
+  });
+
+  it("repeats a single copied cell across the target selection", () => {
+    expect(fitPasteMatrixToSelection([["0"]], 2, 3)).toEqual([
+      ["0", "0", "0"],
+      ["0", "0", "0"],
+    ]);
+  });
+
+  it("tiles a copied matrix when the target is an exact multiple", () => {
+    expect(fitPasteMatrixToSelection([["0", "1"], ["H", "L"]], 4, 4)).toEqual([
+      ["0", "1", "0", "1"],
+      ["H", "L", "H", "L"],
+      ["0", "1", "0", "1"],
+      ["H", "L", "H", "L"],
+    ]);
+  });
+
+  it("pastes only once without partial repetition for non-multiple targets", () => {
+    expect(fitPasteMatrixToSelection([["0", "1"], ["H", "L"]], 3, 3)).toEqual([
+      ["0", "1", ""],
+      ["H", "L", ""],
+      ["", "", ""],
+    ]);
+  });
+
+  it("clips a source larger than the target selection", () => {
+    expect(fitPasteMatrixToSelection([["0", "1"], ["H", "L"]], 1, 1)).toEqual([["0"]]);
   });
 });
 
