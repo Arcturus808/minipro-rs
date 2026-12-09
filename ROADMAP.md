@@ -85,6 +85,12 @@ This is a living list of features and improvements planned for minipro-rs.
 
 ## Backlog
 
+- [ ] **Node LTS alignment for frontend tooling** — standardize local development and CI expectations on a supported Node LTS rather than the incidental local Node 23 installation
+  - **Motivation:** the project has no intentional Node 23 dependency, but Vitest 4 declares support for Node `^20`, `^22`, or `>=24`; Node 23 therefore produces an `EBADENGINE` warning even though tests currently run. Node 23 was a short-lived non-LTS line and is a reproducibility hazard for future frontend tooling.
+  - **Preferred direction:** Node 24 LTS, because it satisfies Vitest 4/Vite 6 and aligns with the release workflow's `node-version: 'lts/*'`; Node 22 LTS is the conservative fallback. Document the chosen version, consider `.nvmrc`/`.node-version` or Volta metadata, and only add a strict `package.json` `engines` range if contributor enforcement proves necessary.
+  - **Verification:** clean `npm ci`, `npm run check`, `npm test`, production Vite build, `cargo tauri build --no-bundle`, and release-workflow compatibility. Regenerate or validate lockfile metadata if the npm major version changes.
+  - **Priority: low-medium** — not urgent because Vitest currently runs locally, but worth resolving before frontend tests become part of routine CI or contributor workflows.
+
 - [ ] **Skeleton Tabs operation selector** — replace the main-screen operation button strip with a semantic tab interface
   - **Motivation:** Read/Write/Verify/Erase/Blank Check/Chip ID/Logic Test/Config are mutually exclusive operation modes whose selection changes the options surface. That is closer to tab semantics than independent buttons, and Skeleton/Zag tabs provide established keyboard interaction, active-state semantics, and disabled-trigger behavior.
   - **Semantics first:** component structure must not be dictated by responsive presentation. Establish correct `tablist`/`tab`/`tabpanel` relationships first, including keyboard behavior; wrapping, scrolling, or density changes are visual adaptations and must not alter the interaction model.
