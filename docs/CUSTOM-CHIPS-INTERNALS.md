@@ -215,9 +215,16 @@ rows cross the frontend/backend boundary as one space-separated symbol
 string per vector. The paste parser accepts TSV/CSV/whitespace data,
 expands contiguous symbol runs, preserves empty delimited cells as `X`,
 and strips the `Vec`/`PinN` header plus leading row-number column emitted
-by the editor's own Copy TSV button. Row insert/duplicate/delete/reorder
-and set-column operations mutate the frontend row matrix only; backend
-write plans still replace vector XML atomically.
+by the editor's own Copy TSV button. Row insert/duplicate/delete/reorder,
+set-column operations, paste expansion, keyboard cell entry, and editor-only
+pin-role changes mutate only the frontend document; backend write plans
+still replace vector XML atomically. Rows created by add/insert or paste
+expansion seed strict power-pin constants (`G`/`V`) instead of producing
+spurious power-role conflicts. Those mutations are transactioned
+through `logicVectorEditing.ts` so each user-level action undo/redoes as
+one unit (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z). History includes pin roles,
+clears on donor/entry reloads and pin-count dimension changes, and does
+not make external document loads themselves undoable.
 
 `test_logic_vectors` is the test-before-save command. It validates the
 rows and voltage, builds a rootless in-memory LOGIC fragment named

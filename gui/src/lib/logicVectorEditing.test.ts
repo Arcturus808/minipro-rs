@@ -1,0 +1,156 @@
+import { describe, expect, it } from "vitest";
+import {
+  commitVectorTransaction,
+  emptyVectorHistory,
+  newVectorRow,
+  produceVectorDocument,
+  redoVectorTransaction,
+  resizeVectorDocument,
+  undoVectorTransaction,
+  vectorDocumentsEqual,
+  type VectorDocument,
+  type VectorHistoryEntry,
+} from "./logicVectorEditing";
+
+function doc(rows: string[][], pinTypes = ["mixed", "mixed"]): VectorDocument {
+  return { rows, pinTypes };
+}
+
+function entry(label: string, before: VectorDocument, after: VectorDocument, invalidatesTest = true): VectorHistoryEntry {
+  return { label, before, after, invalidatesTest };
+}
+
+describe("produceVectorDocument", () => {
+  it("applies matrix mutations without mutating the source document", () => {
+    const before = doc([["0", "X"], ["1", "L"]]);
+    const after = produceVectorDocument(before, (draft) => {
+      draft.rows[1][1] = "H";
+      draft.pinTypes[1] = "output";
+    });
+
+    expect(before).toEqual(doc([["0", "X"], ["1", "L"]]));
+    expect(after.rows[1][1]).toBe("H");
+    expect(after.pinTypes[1]).toBe("output");
+    expect(after.rows).not.toBe(before.rows);
+    expect(after.rows[0]).not.toBe(before.rows[0]);
+  });
+});
+
+describe("vector history transactions", () => {
+  it("undoes a multi-cell paste as one transaction", () => {
+    const before = doc([["0", "X"], ["1", "L"]]);
+    const after = produceVectorDocument(before, (draft) => {
+      draft.rows[0][1] = "H";
+      draft.rows[1][0] = "C";
+      draft.rows.push(["X", "Z"]);
+    });
+    let history = emptyVectorHistory();
+    history = commitVectorTransaction(history, entry("paste vector data", before, after));
+    expect(history.undoStack).toHaveLength(1);
+
+    const undone = undoVectorTransaction(history);
+    expect(undone?.document).toEqual(before);
+    expect(undone?.entry.label).toBe("paste vector data");
+    expect(undone?.history.undoStack).toHaveLength(0);
+    expect(undone?.history.redoStack).toHaveLength(1);
+  });
+
+  it("redoes transactions in the correct order after multiple undos", () => {
+    const initial = doc([["0", "X"]]);
+    const first = produceVectorDocument(initial, (draft) => { draft.rows[0][0] = "1"; });
+    const second = produceVectorDocument(first, (draft) => { draft.rows[0][1] = "H"; });
+    let history = emptyVectorHistory();
+    history = commitVectorTransaction(history, entry("first cell", initial, first));
+    history = commitVectorTransaction(history, entry("second cell", first, second));
+
+    const undoSecond = undoVectorTransaction(history);
+    const undoFirst = undoVectorTransaction(undoSecond!.history);
+    expect(undoFirst?.document).toEqual(initial);
+
+    const redoFirst = redoVectorTransaction(undoFirst!.history);
+    expect(redoFirst?.entry.label).toBe("first cell");
+    expect(redoFirst?.document).toEqual(first);
+    const redoSecond = redoVectorTransaction(redoFirst!.history);
+    expect(redoSecond?.entry.label).toBe("second cell");
+    expect(redoSecond?.document).toEqual(second);
+  });
+
+  it("preserves pin types in history without requiring vector test invalidation", () => {
+    const before = doc([["0", "L"]], ["input", "mixed"]);
+    const after = produceVectorDocument(before, (draft) => {
+      draft.pinTypes[1] = "output";
+    });
+    let history = emptyVectorHistory();
+    history = commitVectorTransaction(history, entry("mark pin 2 as output", before, after, false));
+
+    expect(history.undoStack[0].invalidatesTest).toBe(false);
+    const undone = undoVectorTransaction(history);
+    expect(undone?.document.pinTypes).toEqual(["input", "mixed"]);
+    expect(undone?.document.rows).toEqual(before.rows);
+  });
+
+  it("clears the redo stack when a new transaction is committed", () => {
+    const before = doc([["0", "X"]]);
+    const after = produceVectorDocument(before, (draft) => { draft.rows[0][0] = "1"; });
+    let history = commitVectorTransaction(emptyVectorHistory(), entry("edit", before, after));
+    const undone = undoVectorTransaction(history)!;
+    expect(undone.history.redoStack).toHaveLength(1);
+
+    const divergent = produceVectorDocument(before, (draft) => { draft.rows[0][1] = "L"; });
+    history = commitVectorTransaction(undone.history, entry("divergent edit", before, divergent));
+    expect(history.redoStack).toHaveLength(0);
+  });
+
+  it("does not record no-op transactions", () => {
+    const before = doc([["0", "X"]]);
+    const history = commitVectorTransaction(emptyVectorHistory(), entry("noop", before, before));
+    expect(history.undoStack).toHaveLength(0);
+    expect(vectorDocumentsEqual(before, before)).toBe(true);
+  });
+
+  it("caps undo history while preserving the newest transactions", () => {
+    let history = emptyVectorHistory();
+    for (let i = 0; i < 105; i++) {
+      const before = doc([[String(i), "X"]]);
+      const after = doc([[String(i + 1), "X"]]);
+      history = commitVectorTransaction(history, entry(`edit ${i}`, before, after), 100);
+    }
+
+    expect(history.undoStack).toHaveLength(100);
+    expect(history.undoStack[0].label).toBe("edit 5");
+    expect(history.undoStack.at(-1)?.label).toBe("edit 104");
+  });
+});
+
+describe("newVectorRow", () => {
+  it("uses ignore cells except for strict power-pin constants", () => {
+    expect(newVectorRow(5, ["input", "ground", "vcc", "mixed", "unused"])).toEqual(["X", "G", "V", "X", "X"]);
+  });
+});
+
+describe("resizeVectorDocument", () => {
+  it("clips and pads rows to the pin count and fills missing pin roles", () => {
+    const resized = resizeVectorDocument(
+      doc([["0", "1", "L"], ["H", "Z", "X"]], ["input"]),
+      4,
+      () => "unused",
+    );
+
+    expect(resized.rows).toEqual([
+      ["0", "1", "L", "X"],
+      ["H", "Z", "X", "X"],
+    ]);
+    expect(resized.pinTypes).toEqual(["input", "unused", "unused", "unused"]);
+  });
+
+  it("clips excess columns and excess pin roles", () => {
+    const resized = resizeVectorDocument(
+      doc([["0", "1", "L"]], ["input", "input", "output"]),
+      2,
+      () => "unused",
+    );
+
+    expect(resized.rows).toEqual([["0", "1"]]);
+    expect(resized.pinTypes).toEqual(["input", "input"]);
+  });
+});

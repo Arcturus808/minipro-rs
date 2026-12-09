@@ -92,6 +92,7 @@
   let logicPins = $state(14);
   let logicRows = $state<string[][]>([]);
   let logicPinTypes = $state<string[]>([]);
+  let logicHistoryEpoch = $state(0);
   let logicDonorLoading = $state(false);
   let name = $state("");
   let group = $state("");
@@ -169,6 +170,14 @@
         ? logicRows.length > 0 && logicPins >= 4 && logicPins <= 64
         : sections.length > 0 && (mode === "update" || donor !== null)),
   );
+  let logicHistoryBase = $derived(
+    mode === "update"
+      ? `update:${originalName}`
+      : donor && donorIsLogic(donor)
+        ? `logic-donor:${donor.name}`
+        : "blank-logic-entry",
+  );
+  let logicHistoryKey = $derived(`${logicHistoryBase}:${logicHistoryEpoch}`);
 
   function blankLogicRows(pinCount = logicPins, count = 4): string[][] {
     return Array.from({ length: count }, () => Array.from({ length: pinCount }, () => "X"));
@@ -179,6 +188,7 @@
     logicPins = pinCount;
     logicRows = blankLogicRows(pinCount);
     logicPinTypes = Array.from({ length: pinCount }, () => "mixed");
+    logicHistoryEpoch++;
   }
 
   function setEntryKind(kind: "memory" | "logic") {
@@ -266,6 +276,7 @@
       logicRows = details.vectors.map(parseVectorRow);
       if (logicRows.length === 0) logicRows = blankLogicRows(details.pins);
       logicPinTypes = inferLogicPinTypes(logicRows, details.pins);
+      logicHistoryEpoch++;
     } catch (e) {
       errors = [String(e)];
     } finally {
@@ -314,6 +325,7 @@
       logicRows = parseVectorRowsFromSpan(logicRow.span);
       if (logicRows.length === 0) logicRows = blankLogicRows(logicPins);
       logicPinTypes = inferLogicPinTypes(logicRows, logicPins);
+      logicHistoryEpoch++;
     } else {
       sections = entry.sections.filter((s) => CUSTOM_SECTIONS.includes(s as any));
       overrides = overridesFromSpans(entry.rows);
@@ -927,7 +939,7 @@
             {#if logicDonorLoading}
               <div class="notice info">Loading donor vectors…</div>
             {/if}
-            <LogicVectorEditor bind:rows={logicRows} bind:pinTypes={logicPinTypes} pins={logicPins} voltage={logicVoltage} disabled={saving} />
+            <LogicVectorEditor bind:rows={logicRows} bind:pinTypes={logicPinTypes} pins={logicPins} voltage={logicVoltage} disabled={saving} historyKey={logicHistoryKey} />
           {:else}
           <div class="mt-3 border border-surface-200-800 rounded">
             <button class="w-full text-left px-3 py-2 text-xs font-semibold" onclick={() => showAdvanced = !showAdvanced}>
@@ -1008,7 +1020,7 @@
           <div class="space-y-3 text-xs leading-relaxed opacity-85">
             <p>Custom device entries are personal database records. <strong>Memory devices</strong> describe variants that reuse the programming method and pinout of a supported device; they cannot make the programmer support a different chip family. <strong>Logic entries</strong> are test-vector tables for logic ICs and can be created from scratch or copied from a pin-compatible donor.</p>
             <p><strong>Choose memory donors carefully.</strong> Suggestions are ordered by name, memory family, capacity, and package similarity — not by compatibility confidence. Package, pin count, memory class, and capacity should match. Programming settings, pin routing, package flags, and unknown attributes copy unchanged. Start with the expected chip ID zero, perform a careful program/read test, then record the real ID.</p>
-            <p><strong>Logic entries are the vectors.</strong> Cloning is useful for second-source parts and for relaxing implementation-specific outputs with X. Vector rows execute in order without a reset between rows, and the full sequence runs twice for output pull-up/pull-down measurement. Use the in-editor test button to iterate before saving. After a test, mismatches are marked directly in the vector table: Expected remains the editing view, while Measured is a read-only inspection view showing measured low, high, high-impedance (Z), or indeterminate (!) output states. Copied results follow the active view; a trailing `-` marks a mismatch.</p>
+            <p><strong>Logic entries are the vectors.</strong> Cloning is useful for second-source parts and for relaxing implementation-specific outputs with X. Vector rows execute in order without a reset between rows, and the full sequence runs twice for output pull-up/pull-down measurement. Keyboard edits, paste, row/column operations, and pin-role changes can be undone with Ctrl+Z and redone with Ctrl+Y or Ctrl+Shift+Z. Use the in-editor test button to iterate before saving. After a test, mismatches are marked directly in the vector table: Expected remains the editing view, while Measured is a read-only inspection view showing measured low, high, high-impedance (Z), or indeterminate (!) output states. Copied results follow the active view; a trailing `-` marks a mismatch.</p>
             <p><strong>Using an existing name creates an override.</strong> If a custom entry uses the same name or alias as a built-in device, the custom version takes precedence; the built-in device remains unchanged underneath.</p>
             <p>Your entries live in personal overlay files — custom-infoic.xml for memory devices, custom-logicic.xml for logic vectors — in the per-user data directory. Exact paths are shown at the bottom of the entries list. They merge over whichever built-in database is active, so database updates never overwrite them. Writes are atomic; malformed hand-edits are backed up before modification.</p>
             <p><strong>Sharing entries.</strong> Tick entries in the list and use Export to write shareable overlay files. Import validates before writing: collisions with existing custom entries are refused, while built-in overrides and references to unknown source devices are flagged for confirmation.</p>

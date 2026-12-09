@@ -50,6 +50,11 @@ frontend store while masking is on, and toggling re-fetches the cached
 info so the display updates without a USB reconnect. `serial_number` in
 the DTO is already the *masked* value by the time Svelte sees it.
 
+**Frontend verification gates:** `npm run check` must report zero
+errors/warnings; `npm test` runs the Vitest helper suite. Pure matrix,
+selection, clipboard-shape, fill, and history logic should live outside
+Svelte event handlers so it remains testable there.
+
 **Pre-commit verification (release exe, no installers):**
 
 ```powershell
@@ -280,11 +285,12 @@ gui/
         IcspConnectorDiagram.svelte — ICSP connector diagram (right sidebar; shown when icspMode is "icsp" or "icsp_no_vcc"); renders pin numbering plus per-class signal wiring when a verified table exists
         FuseBitDecoder.svelte   — AVR fuse bit decoder (8-bit grid with named fields, shown in config panel when fuseBitDefs store is non-null)
         LogicTestGrid.svelte    — zoomable color-coded logic test result grid (Ctrl+Scroll zoom, copy-to-clipboard TSV)
-        LogicVectorEditor.svelte — editable logic vector grid with pin-role panel, keyboard/paste bulk entry, row/column operations, test-before-save, and inline Expected/Measured hardware-result diffing
+        LogicVectorEditor.svelte — editable logic vector grid with pin-role panel, keyboard/paste bulk entry, row/column operations, transaction undo/redo, test-before-save, and inline Expected/Measured hardware-result diffing
         IdentifyResults.svelte  — logic IC identify results table (passing matches only, Select/favorite/deselect buttons)
         SettingsPanel.svelte     — theme, defaults, layout reset, custom database directory picker
         ProgressPanel.svelte     — operation progress + cancel
       customChips.ts             — typed custom-chip command invoke boundary (camelCase nested inputs)
+      logicVectorEditing.ts      — pure vector-document matrix/history helpers (immutable transactions, undo/redo stacks, geometry resize) with Vitest coverage
       file-dialog.ts             — Tauri dialog wrappers (file open/save, directory picker)
   src-tauri/
     src/
@@ -353,7 +359,25 @@ Vector editor invariants:
 - Rows are `string[][]` in the editor and convert only at the invoke
   boundary (`vectorRowsToWire` / `parseVectorRow`). Pasting accepts TSV,
   CSV, whitespace rows, contiguous symbol runs, and the editor's own copied
-  header/vector-number column.
+  header/vector-number column. Rows created by add/insert or automatic paste
+  expansion seed strict power roles (`G`/`V`) rather than starting as all
+  `X`; otherwise every new row would falsely conflict with GND/VCC roles.
+  Printable-key cell entry must ignore Ctrl/Meta/Alt-modified keys so Ctrl+V
+  reaches the paste event instead of being treated as a literal `V` cell edit.
+- User-level document mutations go through the transaction-aware helpers in
+  `logicVectorEditing.ts`; do not assign replacement row/pin-type state
+  directly in event handlers. One action is one undo transaction even when
+  it touches many cells: cell entry/delete, paste expansion, row operations,
+  and column fills are batched. Pin-role edits are included in the same
+  history because roles affect validation and subsequent keyboard entry.
+  No-op mutations do not pollute the undo stack, a new mutation clears redo,
+  and history is capped rather than growing without bound.
+- Undo/redo restores rows plus editor-only pin roles, but pin-role-only
+  transactions do not invalidate hardware results because roles never reach
+  the tester. Vector-changing transactions do invalidate results. History
+  is cleared when the parent reloads a donor/entry (`historyKey` includes a
+  load epoch) or when pin-count normalization changes matrix dimensions;
+  those external replacements are not themselves undoable.
 - `testLogicVectors` invokes `test_logic_vectors`, not `do_logic_test` —
   the former builds an ephemeral in-memory device so users can test unsaved
   rows without selecting or saving a database entry.

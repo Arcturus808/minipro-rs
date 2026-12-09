@@ -10,6 +10,21 @@
     vectorRowsToWire,
     type LogicVectorTestResult,
   } from "../customChips";
+  import {
+    cloneVectorDocument,
+    commitVectorTransaction,
+    emptyVectorHistory,
+    newVectorRow,
+    produceVectorDocument,
+    redoVectorTransaction,
+    resizePinTypes,
+    resizeVectorRows,
+    undoVectorTransaction,
+    vectorDocumentsEqual,
+    vectorRowsEqual,
+    type VectorDocument,
+    type VectorHistory,
+  } from "../logicVectorEditing";
 
   type PinType = "input" | "output" | "clock" | "ground" | "vcc" | "mixed" | "unused";
 
@@ -19,12 +34,14 @@
     pins,
     voltage,
     disabled = false,
+    historyKey = "",
   }: {
     rows: string[][];
     pinTypes: string[];
     pins: number;
     voltage: string;
     disabled?: boolean;
+    historyKey?: string;
   } = $props();
 
   const VALID_SYMBOLS = new Set(["0", "1", "L", "H", "C", "Z", "X", "G", "V"]);
@@ -54,6 +71,7 @@
   let activeCol = $state(0);
   let cellSize = $state(26);
   let gridEl: HTMLDivElement | null = null;
+  let editorEl: HTMLDivElement | null = null;
   let columnPin = $state(1);
   let columnSymbol = $state("0");
   let editorMessage = $state("");
@@ -66,33 +84,43 @@
   let testResult = $state<LogicVectorTestResult | null>(null);
   let resultView = $state<"expected" | "measured">("expected");
   let testFingerprint = $state("");
+  let vectorHistory = $state.raw<VectorHistory>(emptyVectorHistory());
   let measuredView = $derived(testResult !== null && resultView === "measured");
   let vectorMutationLocked = $derived(disabled || testBusy || measuredView);
+  let canUndo = $derived(!vectorMutationLocked && vectorHistory.undoStack.length > 0);
+  let canRedo = $derived(!vectorMutationLocked && vectorHistory.redoStack.length > 0);
+  let lastHistoryKey: string | undefined;
 
   function rowSymbols(col: number): string[] {
     return rows.map((row) => (row[col] ?? "X").toUpperCase());
   }
 
   $effect(() => {
+    if (historyKey !== lastHistoryKey) {
+      lastHistoryKey = historyKey;
+      clearVectorHistory();
+    }
+  });
+
+  $effect(() => {
     if (pins <= 0) return;
     if (pinTypes.length !== pins) {
       const inferred = inferLogicPinTypes(rows, pins);
-      pinTypes = Array.from({ length: pins }, (_, i) => pinTypes[i] ?? inferred[i]);
+      pinTypes = resizePinTypes(pinTypes, pins, (i) => inferred[i]);
+      clearVectorHistory();
     }
   });
 
   $effect(() => {
     if (pins <= 0) return;
     if (rows.length === 0) {
-      rows = [Array.from({ length: pins }, () => "X")];
+      rows = [newVectorRow(pins, pinTypes)];
+      clearVectorHistory();
       return;
     }
     if (rows.some((row) => row.length !== pins)) {
-      rows = rows.map((row) => {
-        const next = row.slice(0, pins);
-        while (next.length < pins) next.push("X");
-        return next;
-      });
+      rows = resizeVectorRows(rows, pins);
+      clearVectorHistory();
     }
   });
 
@@ -148,6 +176,63 @@
     return false;
   }
 
+  function clearVectorHistory() {
+    vectorHistory = emptyVectorHistory();
+  }
+
+  function currentVectorDocument(): VectorDocument {
+    return cloneVectorDocument({ rows, pinTypes });
+  }
+
+  function assignVectorDocument(document: VectorDocument) {
+    const cloned = cloneVectorDocument(document);
+    rows = cloned.rows;
+    pinTypes = cloned.pinTypes;
+  }
+
+  function commitDocumentEdit(
+    label: string,
+    recipe: (draft: VectorDocument) => VectorDocument | void,
+    options: { vectorEdit?: boolean } = {},
+  ): boolean {
+    if (disabled) return false;
+    if ((options.vectorEdit ?? true) && vectorMutationBlocked()) return false;
+    const before = currentVectorDocument();
+    const after = produceVectorDocument(before, recipe);
+    if (vectorDocumentsEqual(before, after)) return false;
+    const invalidatesTest = !vectorRowsEqual(before.rows, after.rows);
+    assignVectorDocument(after);
+    vectorHistory = commitVectorTransaction(vectorHistory, { label, before, after, invalidatesTest });
+    if (invalidatesTest) clearTestResult();
+    return true;
+  }
+
+  function commitVectorEdit(label: string, recipe: (draft: VectorDocument) => VectorDocument | void): boolean {
+    return commitDocumentEdit(label, recipe, { vectorEdit: true });
+  }
+
+  function commitPinTypeEdit(label: string, recipe: (draft: VectorDocument) => VectorDocument | void): boolean {
+    return commitDocumentEdit(label, recipe, { vectorEdit: false });
+  }
+
+  function undoEdit() {
+    if (disabled || vectorMutationBlocked()) return;
+    const undone = undoVectorTransaction(vectorHistory);
+    if (!undone) return;
+    vectorHistory = undone.history;
+    assignVectorDocument(undone.document);
+    if (undone.entry.invalidatesTest) clearTestResult();
+  }
+
+  function redoEdit() {
+    if (disabled || vectorMutationBlocked()) return;
+    const redone = redoVectorTransaction(vectorHistory);
+    if (!redone) return;
+    vectorHistory = redone.history;
+    assignVectorDocument(redone.document);
+    if (redone.entry.invalidatesTest) clearTestResult();
+  }
+
   function replaceCell(row: number, col: number, symbol: string) {
     if (vectorMutationBlocked()) return false;
     const sym = symbol.toUpperCase();
@@ -155,9 +240,14 @@
       editorMessage = `Pin ${col + 1} is ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}; '${sym}' is not valid there. Change the pin role first if this column is intentionally mixed.`;
       return false;
     }
-    rows = rows.map((r, ri) => ri === row ? r.map((c, ci) => ci === col ? sym : c) : r);
+    if ((rows[row]?.[col] ?? "X").toUpperCase() === sym) {
+      editorMessage = "";
+      return true;
+    }
+    if (!commitVectorEdit(`set vector ${row + 1}, pin ${col + 1} to ${sym}`, (draft) => {
+      draft.rows[row][col] = sym;
+    })) return false;
     editorMessage = "";
-    clearTestResult();
     return true;
   }
 
@@ -175,9 +265,34 @@
     activeCol = Math.max(0, Math.min(pins - 1, activeCol + dc));
   }
 
+  function handleUndoRedoKeydown(e: KeyboardEvent): boolean {
+    if (disabled || !(e.ctrlKey || e.metaKey)) return false;
+    const lowerKey = e.key.toLowerCase();
+    if (lowerKey === "z") {
+      e.preventDefault();
+      if (e.shiftKey) redoEdit();
+      else undoEdit();
+      return true;
+    }
+    if (lowerKey === "y") {
+      e.preventDefault();
+      redoEdit();
+      return true;
+    }
+    return false;
+  }
+
+  function onEditorKeydown(e: KeyboardEvent) {
+    const target = e.target as HTMLElement | null;
+    if (!target || !editorEl?.contains(target)) return;
+    if (gridEl?.contains(target) || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable) return;
+    handleUndoRedoKeydown(e);
+  }
+
   function onGridKeydown(e: KeyboardEvent) {
     if (disabled) return;
     const key = e.key;
+    if (handleUndoRedoKeydown(e)) return;
     if (key === "ArrowUp") { e.preventDefault(); moveActive(-1, 0); return; }
     if (key === "ArrowDown") { e.preventDefault(); moveActive(1, 0); return; }
     if (key === "ArrowLeft") { e.preventDefault(); moveActive(0, -1); return; }
@@ -189,6 +304,7 @@
       replaceCell(activeRow, activeCol, "X");
       return;
     }
+    if (key.length === 1 && (e.ctrlKey || e.metaKey || e.altKey)) return;
     if (key.length === 1 && /^[01lhzxcgv]$/i.test(key)) {
       e.preventDefault();
       if (replaceCell(activeRow, activeCol, key)) advanceCell();
@@ -201,57 +317,63 @@
     gridEl?.focus();
   }
 
-  function mutateRows(mutate: (next: string[][]) => string[][]) {
-    if (vectorMutationBlocked()) return;
-    rows = mutate(rows.map((row) => [...row]));
-    clearTestResult();
+  function mutateRows(label: string, mutate: (next: string[][]) => string[][]): boolean {
+    return commitVectorEdit(label, (draft) => {
+      draft.rows = mutate(draft.rows);
+    });
   }
 
   function addRow() {
-    mutateRows((next) => [...next, Array.from({ length: pins }, () => "X")]);
-    activeRow = rows.length - 1;
+    if (mutateRows("add row", (next) => [...next, newVectorRow(pins, pinTypes)])) {
+      activeRow = rows.length - 1;
+    }
   }
 
   function insertRow() {
-    mutateRows((next) => {
-      next.splice(activeRow + 1, 0, Array.from({ length: pins }, () => "X"));
+    if (mutateRows("insert row", (next) => {
+      next.splice(activeRow + 1, 0, newVectorRow(pins, pinTypes));
       return next;
-    });
-    activeRow++;
+    })) activeRow++;
   }
 
   function duplicateRow() {
-    mutateRows((next) => {
+    if (mutateRows("duplicate row", (next) => {
       next.splice(activeRow + 1, 0, [...next[activeRow]]);
       return next;
-    });
-    activeRow++;
+    })) activeRow++;
   }
 
   function deleteRow() {
     if (rows.length <= 1) return;
-    mutateRows((next) => next.filter((_, i) => i !== activeRow));
-    activeRow = Math.min(activeRow, rows.length - 1);
+    if (mutateRows("delete row", (next) => next.filter((_, i) => i !== activeRow))) {
+      activeRow = Math.min(activeRow, rows.length - 1);
+    }
   }
 
   function moveRow(delta: number) {
     const target = activeRow + delta;
     if (target < 0 || target >= rows.length) return;
-    mutateRows((next) => {
+    if (mutateRows(delta < 0 ? "move row up" : "move row down", (next) => {
       const [row] = next.splice(activeRow, 1);
       next.splice(target, 0, row);
       return next;
-    });
-    activeRow = target;
+    })) activeRow = target;
   }
 
   function setPinType(pin: number, type: string) {
-    pinTypes = pinTypes.map((t, i) => i === pin ? type : t);
-    editorMessage = `Pin ${pin + 1} marked as ${TYPE_LABELS[type] ?? type}. Existing vector cells were left unchanged; use the column operation if the whole column should be filled.`;
+    if (pinTypes[pin] === type) return;
+    if (commitPinTypeEdit(`mark pin ${pin + 1} as ${TYPE_LABELS[type] ?? type}`, (draft) => {
+      draft.pinTypes[pin] = type;
+    })) {
+      editorMessage = `Pin ${pin + 1} marked as ${TYPE_LABELS[type] ?? type}. Existing vector cells were left unchanged; use the column operation if the whole column should be filled.`;
+    }
   }
 
   function inferAllPinTypes() {
-    pinTypes = inferLogicPinTypes(rows, pins);
+    const inferred = inferLogicPinTypes(rows, pins);
+    commitPinTypeEdit("infer pin roles", (draft) => {
+      draft.pinTypes = [...inferred];
+    });
     editorMessage = "Pin roles inferred from the current vector symbols. Review mixed and power pins before saving.";
   }
 
@@ -263,9 +385,15 @@
       editorMessage = `Pin ${columnPin} is ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}; '${sym}' is not valid there.`;
       return;
     }
-    rows = rows.map((row) => row.map((cell, i) => i === col ? sym : cell));
-    editorMessage = `Set pin ${columnPin} to ${sym} in all rows.`;
-    clearTestResult();
+    if (rows.every((row) => (row[col] ?? "X").toUpperCase() === sym)) {
+      editorMessage = `Pin ${columnPin} is already ${sym} in all rows.`;
+      return;
+    }
+    if (commitVectorEdit(`set pin ${columnPin} to ${sym} in all rows`, (draft) => {
+      for (const row of draft.rows) row[col] = sym;
+    })) {
+      editorMessage = "";
+    }
   }
 
   function splitPasteLine(line: string): string[] {
@@ -316,34 +444,40 @@
 
     const fullRows = matrix.every((row) => row.length >= pins);
     const startCol = fullRows ? 0 : activeCol;
-    const next = rows.map((row) => [...row]);
-    while (next.length < activeRow + matrix.length) {
-      next.push(Array.from({ length: pins }, () => "X"));
-    }
+    const widestRow = Math.max(...matrix.map((row) => row.length));
 
     let written = 0;
     let unknown = 0;
     let typeMismatch = 0;
     let clipped = false;
-    for (let r = 0; r < matrix.length; r++) {
-      for (let c = 0; c < matrix[r].length; c++) {
-        const targetCol = startCol + c;
-        if (targetCol >= pins) { clipped = true; continue; }
-        let sym = (matrix[r][c][0] ?? "X").toUpperCase();
-        if (!VALID_SYMBOLS.has(sym)) {
-          unknown++;
-          sym = "X";
-        }
-        if (!validLogicSymbolForRole(pinTypes[targetCol], sym)) typeMismatch++;
-        next[activeRow + r][targetCol] = sym;
-        written++;
+    commitVectorEdit("paste vector data", (draft) => {
+      while (draft.rows.length < activeRow + matrix.length) {
+        draft.rows.push(newVectorRow(pins, draft.pinTypes));
       }
-    }
-    rows = next;
+      for (let r = 0; r < matrix.length; r++) {
+        for (let c = 0; c < matrix[r].length; c++) {
+          const targetCol = startCol + c;
+          if (targetCol >= pins) { clipped = true; continue; }
+          let sym = (matrix[r][c][0] ?? "X").toUpperCase();
+          if (!VALID_SYMBOLS.has(sym)) {
+            unknown++;
+            sym = "X";
+          }
+          if (!validLogicSymbolForRole(pinTypes[targetCol], sym)) typeMismatch++;
+          draft.rows[activeRow + r][targetCol] = sym;
+          written++;
+        }
+      }
+    });
     activeRow = Math.min(rows.length - 1, activeRow + matrix.length - 1);
-    activeCol = Math.min(pins - 1, startCol + Math.max(...matrix.map((row) => row.length)) - 1);
-    editorMessage = `${numberedRows ? "Ignored the vector-number column. " : ""}Pasted ${written} cell${written === 1 ? "" : "s"}${unknown ? `; ${unknown} unknown symbol${unknown === 1 ? "" : "s"} became X` : ""}${typeMismatch ? `; ${typeMismatch} conflict${typeMismatch === 1 ? "" : "s"} with pin roles` : ""}${clipped ? "; extra columns were clipped" : ""}.`;
-    clearTestResult();
+    activeCol = Math.min(pins - 1, startCol + widestRow - 1);
+    const pasteWarnings: string[] = [];
+    if (unknown) pasteWarnings.push(`${unknown} unknown symbol${unknown === 1 ? "" : "s"} became X`);
+    if (typeMismatch) pasteWarnings.push(`${typeMismatch} conflict${typeMismatch === 1 ? "" : "s"} with pin roles`);
+    if (clipped) pasteWarnings.push("extra columns were clipped");
+    editorMessage = pasteWarnings.length > 0
+      ? `Pasted ${written} cell${written === 1 ? "" : "s"}; ${pasteWarnings.join("; ")}.`
+      : "";
   }
 
   function onPaste(e: ClipboardEvent) {
@@ -548,13 +682,15 @@
   let dipSvgHeight = $derived(dipRowCount * DIP_ROW_PITCH);
 </script>
 
-<div class="logic-vector-editor">
+<svelte:document onkeydown={onEditorKeydown} />
+
+<div class="logic-vector-editor" role="group" aria-label="Logic vector editor" bind:this={editorEl}>
   <details class="semantics-note">
     <summary>How logic vectors execute</summary>
     <div class="space-y-1">
       <p>Each row applies its input symbols, pulses any C pins, then measures output symbols. There is no reset between rows: sequential logic state persists into the next row.</p>
       <p>The programmer runs the complete sequence twice — once with output pull-ups and once with pull-downs to detect Z — so stateful tests must also pass when the second pass starts from the first pass's end state.</p>
-      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Paste TSV/CSV spreadsheet rows with Ctrl+V. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
+      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Paste TSV/CSV spreadsheet rows with Ctrl+V. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
     </div>
   </details>
 
@@ -626,12 +762,39 @@
 
     <section class="vector-table-panel" aria-label="Vector table">
       <div class="vector-toolbar">
+        <button
+          type="button"
+          class="btn preset-tonal text-xs py-1 history-button"
+          disabled={!canUndo}
+          aria-label={canUndo ? `Undo ${vectorHistory.undoStack.at(-1)?.label}` : "Nothing to undo"}
+          title={canUndo ? `Undo ${vectorHistory.undoStack.at(-1)?.label} (Ctrl+Z)` : "Nothing to undo"}
+          onclick={undoEdit}
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 14 4 9l5-5" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 9h10a6 6 0 0 1 0 12h-3" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="btn preset-tonal text-xs py-1 history-button"
+          disabled={!canRedo}
+          aria-label={canRedo ? `Redo ${vectorHistory.redoStack.at(-1)?.label}` : "Nothing to redo"}
+          title={canRedo ? `Redo ${vectorHistory.redoStack.at(-1)?.label} (Ctrl+Y or Ctrl+Shift+Z)` : "Nothing to redo"}
+          onclick={redoEdit}
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+            <path stroke-linecap="round" stroke-linejoin="round" d="m15 14 5-5-5-5" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M20 9H10a6 6 0 0 0 0 12h3" />
+          </svg>
+        </button>
+        <span class="toolbar-separator"></span>
         <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked} onclick={addRow}>Add row</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked} onclick={insertRow}>Insert</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked} onclick={duplicateRow}>Duplicate</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked || rows.length <= 1} onclick={deleteRow}>Delete</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked || activeRow === 0} onclick={() => moveRow(-1)}>Up</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked || activeRow >= rows.length - 1} onclick={() => moveRow(1)}>Down</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Insert blank row below active row" disabled={vectorMutationLocked} onclick={insertRow}>Ins</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Duplicate active row below" disabled={vectorMutationLocked} onclick={duplicateRow}>Dup</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Delete active row" disabled={vectorMutationLocked || rows.length <= 1} onclick={deleteRow}>Del</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Move active vector row up" disabled={vectorMutationLocked || activeRow === 0} onclick={() => moveRow(-1)}>Row ↑</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Move active vector row down" disabled={vectorMutationLocked || activeRow >= rows.length - 1} onclick={() => moveRow(1)}>Row ↓</button>
         <span class="toolbar-separator"></span>
         <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Paste vector data from the clipboard" disabled={vectorMutationLocked} onclick={pasteClipboard}>Paste</button>
         <button type="button" class="btn preset-tonal text-xs px-2 py-1 flex items-center justify-center gap-1 copy-tsv-button" disabled={disabled} onclick={copyRows}>
@@ -890,8 +1053,19 @@
     background: var(--modal-border-color);
     margin: 0 2px;
   }
+  .history-button {
+    width: 29px;
+    min-width: 29px;
+    padding-left: 0;
+    padding-right: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
   .column-operation {
     font-size: 11px;
+  }
+  .column-operation > span:not(.toolbar-separator) {
     opacity: 0.85;
   }
   .column-operation select {
