@@ -24,6 +24,7 @@
     vectorDocumentsEqual,
     vectorRowsEqual,
     vectorSelectionContains,
+  vectorSelectionEdges,
     vectorSelectionIsFullColumns,
     vectorSelectionIsFullRows,
     type VectorCellCoord,
@@ -375,6 +376,11 @@
     const commandKey = e.ctrlKey || e.metaKey;
     const lowerKey = key.toLowerCase();
     if (handleUndoRedoKeydown(e)) return;
+    if (commandKey && lowerKey === "c") {
+      e.preventDefault();
+      void copySelection();
+      return;
+    }
     if (commandKey && lowerKey === "a") {
       e.preventDefault();
       selectAllVectors();
@@ -427,6 +433,17 @@
 
   function cellIsSelected(row: number, col: number): boolean {
     return selectionRange !== null && vectorSelectionContains(selectionRange, row, col);
+  }
+
+  function cellSelectionEdgeClasses(row: number, col: number): string {
+    const edges = selectionRange ? vectorSelectionEdges(selectionRange, row, col) : null;
+    if (!edges) return "";
+    return [
+      edges.top ? "selection-top" : "",
+      edges.right ? "selection-right" : "",
+      edges.bottom ? "selection-bottom" : "",
+      edges.left ? "selection-left" : "",
+    ].filter(Boolean).join(" ");
   }
 
   function rowHeaderIsSelected(row: number): boolean {
@@ -637,6 +654,19 @@
     resultsCopyTimer = setTimeout(() => (resultsCopied = false), 1500);
   }
 
+  async function copySelection() {
+    const selection = selectionRange;
+    if (!selection) return;
+    const text = rows.slice(selection.top, selection.bottom + 1)
+      .map((row) => row.slice(selection.left, selection.right + 1).join("\t"))
+      .join("\n");
+    try {
+      await invoke("plugin:clipboard-manager|write_text", { text });
+    } catch (e) {
+      editorMessage = `Could not copy the selection: ${e}`;
+    }
+  }
+
   async function copyRows() {
     const header = ["Vec", ...Array.from({ length: pins }, (_, i) => `Pin${i + 1}`)];
     const body = rows.map((row, i) => [String(i + 1), ...row].join("\t"));
@@ -822,7 +852,7 @@
     <div class="space-y-1">
       <p>Each row applies its input symbols, pulses any C pins, then measures output symbols. There is no reset between rows: sequential logic state persists into the next row.</p>
       <p>The programmer runs the complete sequence twice — once with output pull-ups and once with pull-downs to detect Z — so stateful tests must also pass when the second pass starts from the first pass's end state.</p>
-      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Paste TSV/CSV spreadsheet rows with Ctrl+V. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
+      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Ctrl+C copies the selected rectangle; Copy table copies everything. Paste TSV/CSV spreadsheet rows with Ctrl+V. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
     </div>
   </details>
 
@@ -929,12 +959,12 @@
         <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Move active vector row down" disabled={vectorMutationLocked || activeRow >= rows.length - 1} onclick={() => moveRow(1)}>Row ↓</button>
         <span class="toolbar-separator"></span>
         <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Paste vector data from the clipboard" disabled={vectorMutationLocked} onclick={pasteClipboard}>Paste</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1 flex items-center justify-center gap-1 copy-tsv-button" disabled={disabled} onclick={copyRows}>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1 flex items-center justify-center gap-1 copy-tsv-button" title="Copy the entire vector table in spreadsheet-compatible format" disabled={disabled} onclick={copyRows}>
           {#if rowsCopied}
             <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
             Copied
           {:else}
-            Copy TSV
+            Copy table
           {/if}
         </button>
       </div>
@@ -1001,7 +1031,7 @@
                     <button
                       type="button"
                       tabindex="-1"
-                      class="vector-cell {symbolClass(rowIndex, colIndex)}"
+                      class="vector-cell {symbolClass(rowIndex, colIndex)} {cellSelectionEdgeClasses(rowIndex, colIndex)}"
                       class:cell-selected={cellIsSelected(rowIndex, colIndex)}
                       class:cell-active={rowIndex === activeRow && colIndex === activeCol}
                       disabled={disabled}
@@ -1290,9 +1320,16 @@
     background: rgba(59, 130, 246, 0.18);
     color: var(--color-primary-500, #3b82f6);
   }
+  .vector-editor-table td {
+    padding: 0;
+    line-height: 0;
+  }
   .vector-cell {
-    width: var(--cell-size);
-    height: calc(var(--cell-size) * 0.86);
+    display: block;
+    box-sizing: border-box;
+    position: relative;
+    width: calc(var(--cell-size) + 4px);
+    height: var(--cell-size);
     padding: 0;
     border: 1px solid rgba(128, 128, 128, 0.14);
     background: transparent;
@@ -1307,6 +1344,18 @@
   .vector-cell.cell-selected {
     background-image: linear-gradient(rgba(59, 130, 246, 0.22), rgba(59, 130, 246, 0.22));
   }
+  .vector-cell.cell-selected::after {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    box-sizing: border-box;
+    border: 0 solid var(--color-primary-500, #3b82f6);
+    pointer-events: none;
+  }
+  .vector-cell.selection-top::after { border-top-width: 2px; }
+  .vector-cell.selection-right::after { border-right-width: 2px; }
+  .vector-cell.selection-bottom::after { border-bottom-width: 2px; }
+  .vector-cell.selection-left::after { border-left-width: 2px; }
   .cell-active {
     outline: 2px solid var(--color-primary-500, #3b82f6);
     outline-offset: -2px;
@@ -1319,6 +1368,7 @@
   .cell-ignore { opacity: 0.58; }
   .cell-invalid {
     background: rgba(220, 38, 38, 0.18);
+    box-shadow: inset 0 0 0 2px rgba(220, 38, 38, 0.72);
     color: #dc2626;
     font-weight: 700;
   }

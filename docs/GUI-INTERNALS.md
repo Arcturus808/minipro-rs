@@ -373,8 +373,10 @@ Vector editor invariants:
   choose the column-fill target), and the supported keyboard idioms are
   Shift+Arrow, Shift+Space, Ctrl+Space, Ctrl+Shift+Space, and Ctrl+A. Mutation
   entry points collapse/re-clamp selection around the restored or resized
-  matrix. Selection is visual/navigation state only so far: copy/paste remain
-  anchored at the active cell until the range-aware clipboard slice.
+  matrix. Ctrl+C copies only the normalized rectangle as a bare symbol matrix;
+  Copy table remains the explicit whole-table export with headers/vector
+  numbers. Paste remains active-cell anchored until the range-aware paste
+  slice.
 - User-level document mutations go through the transaction-aware helpers in
   `logicVectorEditing.ts`; do not assign replacement row/pin-type state
   directly in event handlers. One action is one undo transaction even when

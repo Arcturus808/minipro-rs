@@ -56,6 +56,27 @@ export function vectorSelectionContains(selection: VectorSelectionRange, row: nu
   return row >= selection.top && row <= selection.bottom && col >= selection.left && col <= selection.right;
 }
 
+export type VectorSelectionEdges = {
+  top: boolean;
+  right: boolean;
+  bottom: boolean;
+  left: boolean;
+};
+
+export function vectorSelectionEdges(
+  selection: VectorSelectionRange,
+  row: number,
+  col: number,
+): VectorSelectionEdges | null {
+  if (!vectorSelectionContains(selection, row, col)) return null;
+  return {
+    top: row === selection.top,
+    right: col === selection.right,
+    bottom: row === selection.bottom,
+    left: col === selection.left,
+  };
+}
+
 export function vectorSelectionIsSingleCell(selection: VectorSelectionRange): boolean {
   return selection.top === selection.bottom && selection.left === selection.right;
 }

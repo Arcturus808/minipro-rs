@@ -10,6 +10,7 @@ import {
   undoVectorTransaction,
   vectorDocumentsEqual,
   vectorSelectionContains,
+  vectorSelectionEdges,
   vectorSelectionIsFullColumns,
   vectorSelectionIsFullRows,
   vectorSelectionIsSingleCell,
@@ -144,6 +145,20 @@ describe("vector selection helpers", () => {
       right: 2,
     });
     expect(normalizeVectorSelection({ row: 0, col: 0 }, { row: 0, col: 0 }, 0, 3)).toBeNull();
+  });
+
+  it("reports perimeter edges only for cells inside the selection", () => {
+    const selection = normalizeVectorSelection({ row: 1, col: 2 }, { row: 3, col: 4 }, 5, 6)!;
+    expect(vectorSelectionEdges(selection, 1, 2)).toEqual({ top: true, right: false, bottom: false, left: true });
+    expect(vectorSelectionEdges(selection, 1, 4)).toEqual({ top: true, right: true, bottom: false, left: false });
+    expect(vectorSelectionEdges(selection, 3, 2)).toEqual({ top: false, right: false, bottom: true, left: true });
+    expect(vectorSelectionEdges(selection, 2, 3)).toEqual({ top: false, right: false, bottom: false, left: false });
+    expect(vectorSelectionEdges(selection, 4, 3)).toBeNull();
+  });
+
+  it("marks every edge of a single-cell selection", () => {
+    const selection = normalizeVectorSelection({ row: 1, col: 1 }, { row: 1, col: 1 }, 4, 3)!;
+    expect(vectorSelectionEdges(selection, 1, 1)).toEqual({ top: true, right: true, bottom: true, left: true });
   });
 
   it("detects single-cell, full-row, and full-column selections", () => {

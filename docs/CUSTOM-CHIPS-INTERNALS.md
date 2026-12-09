@@ -228,10 +228,11 @@ not make external document loads themselves undoable.
 
 Vector selection is a single contiguous rectangle rather than a multi-range
 spreadsheet model. Row and column selections are represented as full-width or
-full-height rectangles, keeping hit-testing and clipping uniform. This slice
-is deliberately selection/navigation only: copy/paste still anchor at the
-active cell, so do not let the highlight imply range-aware clipboard mutation
-until that behavior is implemented and tested.
+full-height rectangles, keeping hit-testing and clipping uniform. Ctrl+C
+copies only the selected rectangle as a bare symbol matrix, while Copy table
+is the explicit whole-table export with headers/vector numbers. Paste still
+anchors at the active cell rather than the selection until range-aware paste
+is implemented and tested.
 
 `test_logic_vectors` is the test-before-save command. It validates the
 rows and voltage, builds a rootless in-memory LOGIC fragment named
