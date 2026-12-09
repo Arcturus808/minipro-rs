@@ -17,6 +17,57 @@ export type VectorHistory = {
 
 export const VECTOR_HISTORY_LIMIT = 100;
 
+export type VectorCellCoord = {
+  row: number;
+  col: number;
+};
+
+export type VectorSelectionRange = {
+  top: number;
+  left: number;
+  bottom: number;
+  right: number;
+};
+
+function clampIndex(value: number, max: number): number {
+  return Math.max(0, Math.min(max, value));
+}
+
+export function normalizeVectorSelection(
+  anchor: VectorCellCoord,
+  focus: VectorCellCoord,
+  rowCount: number,
+  colCount: number,
+): VectorSelectionRange | null {
+  if (rowCount <= 0 || colCount <= 0) return null;
+  const aRow = clampIndex(anchor.row, rowCount - 1);
+  const fRow = clampIndex(focus.row, rowCount - 1);
+  const aCol = clampIndex(anchor.col, colCount - 1);
+  const fCol = clampIndex(focus.col, colCount - 1);
+  return {
+    top: Math.min(aRow, fRow),
+    bottom: Math.max(aRow, fRow),
+    left: Math.min(aCol, fCol),
+    right: Math.max(aCol, fCol),
+  };
+}
+
+export function vectorSelectionContains(selection: VectorSelectionRange, row: number, col: number): boolean {
+  return row >= selection.top && row <= selection.bottom && col >= selection.left && col <= selection.right;
+}
+
+export function vectorSelectionIsSingleCell(selection: VectorSelectionRange): boolean {
+  return selection.top === selection.bottom && selection.left === selection.right;
+}
+
+export function vectorSelectionIsFullRows(selection: VectorSelectionRange, colCount: number): boolean {
+  return selection.left === 0 && selection.right === colCount - 1;
+}
+
+export function vectorSelectionIsFullColumns(selection: VectorSelectionRange, rowCount: number): boolean {
+  return selection.top === 0 && selection.bottom === rowCount - 1;
+}
+
 export function cloneVectorRows(rows: string[][]): string[][] {
   return rows.map((row) => [...row]);
 }

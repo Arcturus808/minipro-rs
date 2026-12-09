@@ -226,6 +226,13 @@ one unit (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z). History includes pin roles,
 clears on donor/entry reloads and pin-count dimension changes, and does
 not make external document loads themselves undoable.
 
+Vector selection is a single contiguous rectangle rather than a multi-range
+spreadsheet model. Row and column selections are represented as full-width or
+full-height rectangles, keeping hit-testing and clipping uniform. This slice
+is deliberately selection/navigation only: copy/paste still anchor at the
+active cell, so do not let the highlight imply range-aware clipboard mutation
+until that behavior is implemented and tested.
+
 `test_logic_vectors` is the test-before-save command. It validates the
 rows and voltage, builds a rootless in-memory LOGIC fragment named
 `EditorVectors`, parses it through `parse_logic_device_xml` (the same

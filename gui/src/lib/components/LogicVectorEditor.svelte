@@ -15,6 +15,7 @@
     commitVectorTransaction,
     emptyVectorHistory,
     newVectorRow,
+    normalizeVectorSelection,
     produceVectorDocument,
     redoVectorTransaction,
     resizePinTypes,
@@ -22,6 +23,10 @@
     undoVectorTransaction,
     vectorDocumentsEqual,
     vectorRowsEqual,
+    vectorSelectionContains,
+    vectorSelectionIsFullColumns,
+    vectorSelectionIsFullRows,
+    type VectorCellCoord,
     type VectorDocument,
     type VectorHistory,
   } from "../logicVectorEditing";
@@ -69,6 +74,10 @@
 
   let activeRow = $state(0);
   let activeCol = $state(0);
+  let selectionAnchorCoord = $state<VectorCellCoord | null>(null);
+  let selectionFocusCoord = $state<VectorCellCoord | null>(null);
+  let selectionKind = $state<"cell" | "rows" | "columns" | "all">("cell");
+  let dragSelecting = $state(false);
   let cellSize = $state(26);
   let gridEl: HTMLDivElement | null = null;
   let editorEl: HTMLDivElement | null = null;
@@ -89,6 +98,15 @@
   let vectorMutationLocked = $derived(disabled || testBusy || measuredView);
   let canUndo = $derived(!vectorMutationLocked && vectorHistory.undoStack.length > 0);
   let canRedo = $derived(!vectorMutationLocked && vectorHistory.redoStack.length > 0);
+  let selectionRange = $derived.by(() => {
+    const active = { row: activeRow, col: activeCol };
+    return normalizeVectorSelection(
+      selectionAnchorCoord ?? active,
+      selectionFocusCoord ?? active,
+      rows.length,
+      pins,
+    );
+  });
   let lastHistoryKey: string | undefined;
 
   function rowSymbols(col: number): string[] {
@@ -178,6 +196,9 @@
 
   function clearVectorHistory() {
     vectorHistory = emptyVectorHistory();
+    selectionAnchorCoord = null;
+    selectionFocusCoord = null;
+    selectionKind = "cell";
   }
 
   function currentVectorDocument(): VectorDocument {
@@ -221,6 +242,7 @@
     if (!undone) return;
     vectorHistory = undone.history;
     assignVectorDocument(undone.document);
+    collapseSelectionToActive();
     if (undone.entry.invalidatesTest) clearTestResult();
   }
 
@@ -230,6 +252,7 @@
     if (!redone) return;
     vectorHistory = redone.history;
     assignVectorDocument(redone.document);
+    collapseSelectionToActive();
     if (redone.entry.invalidatesTest) clearTestResult();
   }
 
@@ -251,18 +274,75 @@
     return true;
   }
 
+  function setCellSelection(row: number, col: number, extend = false) {
+    const target = {
+      row: Math.max(0, Math.min(rows.length - 1, row)),
+      col: Math.max(0, Math.min(pins - 1, col)),
+    };
+    if (extend) {
+      selectionAnchorCoord ??= { row: activeRow, col: activeCol };
+      selectionFocusCoord = target;
+    } else {
+      selectionAnchorCoord = target;
+      selectionFocusCoord = target;
+    }
+    activeRow = target.row;
+    activeCol = target.col;
+    selectionKind = "cell";
+  }
+
+  function collapseSelectionToActive() {
+    const active = { row: activeRow, col: activeCol };
+    selectionAnchorCoord = active;
+    selectionFocusCoord = active;
+    selectionKind = "cell";
+  }
+
+  function selectRowAt(row: number, extend = false) {
+    const targetRow = Math.max(0, Math.min(rows.length - 1, row));
+    const anchorRow = extend ? (selectionAnchorCoord?.row ?? activeRow) : targetRow;
+    selectionAnchorCoord = { row: anchorRow, col: 0 };
+    selectionFocusCoord = { row: targetRow, col: pins - 1 };
+    activeRow = targetRow;
+    activeCol = 0;
+    selectionKind = "rows";
+  }
+
+  function selectColumnAt(col: number, extend = false) {
+    const targetCol = Math.max(0, Math.min(pins - 1, col));
+    const anchorCol = extend ? (selectionAnchorCoord?.col ?? activeCol) : targetCol;
+    selectionAnchorCoord = { row: 0, col: anchorCol };
+    selectionFocusCoord = { row: rows.length - 1, col: targetCol };
+    activeRow = 0;
+    activeCol = targetCol;
+    selectionKind = "columns";
+  }
+
+  function selectAllVectors() {
+    selectionAnchorCoord = { row: 0, col: 0 };
+    selectionFocusCoord = { row: rows.length - 1, col: pins - 1 };
+    selectionKind = "all";
+  }
+
   function advanceCell() {
     if (activeCol + 1 < pins) {
-      activeCol++;
+      setCellSelection(activeRow, activeCol + 1);
     } else if (activeRow + 1 < rows.length) {
-      activeCol = 0;
-      activeRow++;
+      setCellSelection(activeRow + 1, 0);
     }
   }
 
-  function moveActive(dr: number, dc: number) {
-    activeRow = Math.max(0, Math.min(rows.length - 1, activeRow + dr));
-    activeCol = Math.max(0, Math.min(pins - 1, activeCol + dc));
+  function moveActive(dr: number, dc: number, extend = false) {
+    if (extend && selectionKind === "all") return;
+    if (extend && selectionKind === "rows") {
+      if (dr !== 0) selectRowAt(activeRow + dr, true);
+      return;
+    }
+    if (extend && selectionKind === "columns") {
+      if (dc !== 0) selectColumnAt(activeCol + dc, true);
+      return;
+    }
+    setCellSelection(activeRow + dr, activeCol + dc, extend);
   }
 
   function handleUndoRedoKeydown(e: KeyboardEvent): boolean {
@@ -292,11 +372,25 @@
   function onGridKeydown(e: KeyboardEvent) {
     if (disabled) return;
     const key = e.key;
+    const commandKey = e.ctrlKey || e.metaKey;
+    const lowerKey = key.toLowerCase();
     if (handleUndoRedoKeydown(e)) return;
-    if (key === "ArrowUp") { e.preventDefault(); moveActive(-1, 0); return; }
-    if (key === "ArrowDown") { e.preventDefault(); moveActive(1, 0); return; }
-    if (key === "ArrowLeft") { e.preventDefault(); moveActive(0, -1); return; }
-    if (key === "ArrowRight") { e.preventDefault(); moveActive(0, 1); return; }
+    if (commandKey && lowerKey === "a") {
+      e.preventDefault();
+      selectAllVectors();
+      return;
+    }
+    if (key === " " && (commandKey || e.shiftKey)) {
+      e.preventDefault();
+      if (commandKey && e.shiftKey) selectAllVectors();
+      else if (commandKey) selectColumnAt(activeCol);
+      else selectRowAt(activeRow);
+      return;
+    }
+    if (key === "ArrowUp") { e.preventDefault(); moveActive(-1, 0, e.shiftKey); return; }
+    if (key === "ArrowDown") { e.preventDefault(); moveActive(1, 0, e.shiftKey); return; }
+    if (key === "ArrowLeft") { e.preventDefault(); moveActive(0, -1, e.shiftKey); return; }
+    if (key === "ArrowRight") { e.preventDefault(); moveActive(0, 1, e.shiftKey); return; }
     if (key === "Enter") { e.preventDefault(); moveActive(1, 0); return; }
     if (key === "Tab") { e.preventDefault(); moveActive(0, e.shiftKey ? -1 : 1); return; }
     if (key === "Delete" || key === "Backspace") {
@@ -304,17 +398,43 @@
       replaceCell(activeRow, activeCol, "X");
       return;
     }
-    if (key.length === 1 && (e.ctrlKey || e.metaKey || e.altKey)) return;
+    if (key.length === 1 && (commandKey || e.altKey)) return;
     if (key.length === 1 && /^[01lhzxcgv]$/i.test(key)) {
       e.preventDefault();
       if (replaceCell(activeRow, activeCol, key)) advanceCell();
     }
   }
 
-  function selectCell(row: number, col: number) {
-    activeRow = row;
-    activeCol = col;
+  function selectCell(row: number, col: number, extend = false) {
+    setCellSelection(row, col, extend);
     gridEl?.focus();
+  }
+
+  function onCellMouseDown(e: MouseEvent, row: number, col: number) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    selectCell(row, col, e.shiftKey);
+    dragSelecting = true;
+  }
+
+  function onCellMouseEnter(row: number, col: number) {
+    if (dragSelecting) setCellSelection(row, col, true);
+  }
+
+  function endDragSelection() {
+    dragSelecting = false;
+  }
+
+  function cellIsSelected(row: number, col: number): boolean {
+    return selectionRange !== null && vectorSelectionContains(selectionRange, row, col);
+  }
+
+  function rowHeaderIsSelected(row: number): boolean {
+    return selectionRange !== null && vectorSelectionIsFullRows(selectionRange, pins) && row >= selectionRange.top && row <= selectionRange.bottom;
+  }
+
+  function columnHeaderIsSelected(col: number): boolean {
+    return selectionRange !== null && vectorSelectionIsFullColumns(selectionRange, rows.length) && col >= selectionRange.left && col <= selectionRange.right;
   }
 
   function mutateRows(label: string, mutate: (next: string[][]) => string[][]): boolean {
@@ -326,6 +446,7 @@
   function addRow() {
     if (mutateRows("add row", (next) => [...next, newVectorRow(pins, pinTypes)])) {
       activeRow = rows.length - 1;
+      collapseSelectionToActive();
     }
   }
 
@@ -333,20 +454,27 @@
     if (mutateRows("insert row", (next) => {
       next.splice(activeRow + 1, 0, newVectorRow(pins, pinTypes));
       return next;
-    })) activeRow++;
+    })) {
+      activeRow++;
+      collapseSelectionToActive();
+    }
   }
 
   function duplicateRow() {
     if (mutateRows("duplicate row", (next) => {
       next.splice(activeRow + 1, 0, [...next[activeRow]]);
       return next;
-    })) activeRow++;
+    })) {
+      activeRow++;
+      collapseSelectionToActive();
+    }
   }
 
   function deleteRow() {
     if (rows.length <= 1) return;
     if (mutateRows("delete row", (next) => next.filter((_, i) => i !== activeRow))) {
       activeRow = Math.min(activeRow, rows.length - 1);
+      collapseSelectionToActive();
     }
   }
 
@@ -357,7 +485,10 @@
       const [row] = next.splice(activeRow, 1);
       next.splice(target, 0, row);
       return next;
-    })) activeRow = target;
+    })) {
+      activeRow = target;
+      collapseSelectionToActive();
+    }
   }
 
   function setPinType(pin: number, type: string) {
@@ -471,6 +602,7 @@
     });
     activeRow = Math.min(rows.length - 1, activeRow + matrix.length - 1);
     activeCol = Math.min(pins - 1, startCol + widestRow - 1);
+    collapseSelectionToActive();
     const pasteWarnings: string[] = [];
     if (unknown) pasteWarnings.push(`${unknown} unknown symbol${unknown === 1 ? "" : "s"} became X`);
     if (typeMismatch) pasteWarnings.push(`${typeMismatch} conflict${typeMismatch === 1 ? "" : "s"} with pin roles`);
@@ -682,7 +814,7 @@
   let dipSvgHeight = $derived(dipRowCount * DIP_ROW_PITCH);
 </script>
 
-<svelte:document onkeydown={onEditorKeydown} />
+<svelte:document onkeydown={onEditorKeydown} onmouseup={endDragSelection} />
 
 <div class="logic-vector-editor" role="group" aria-label="Logic vector editor" bind:this={editorEl}>
   <details class="semantics-note">
@@ -690,7 +822,7 @@
     <div class="space-y-1">
       <p>Each row applies its input symbols, pulses any C pins, then measures output symbols. There is no reset between rows: sequential logic state persists into the next row.</p>
       <p>The programmer runs the complete sequence twice — once with output pull-ups and once with pull-downs to detect Z — so stateful tests must also pass when the second pass starts from the first pass's end state.</p>
-      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Paste TSV/CSV spreadsheet rows with Ctrl+V. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
+      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Paste TSV/CSV spreadsheet rows with Ctrl+V. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
     </div>
   </details>
 
@@ -845,24 +977,37 @@
             <tr>
               <th class="vector-row-header">Vec</th>
               {#each Array(pins) as _, col}
-                <th class="vector-pin-header" title={`Pin ${col + 1}: ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}`} onclick={() => columnPin = col + 1}>{col + 1}</th>
+                <th
+                  class="vector-pin-header"
+                  class:header-selected={columnHeaderIsSelected(col)}
+                  title={`Pin ${col + 1}: ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}; click to select column`}
+                  onclick={(e) => { columnPin = col + 1; selectColumnAt(col, e.shiftKey); gridEl?.focus(); }}
+                >{col + 1}</th>
               {/each}
             </tr>
           </thead>
           <tbody>
             {#each rows as row, rowIndex}
               <tr>
-                <th class="vector-row-header" class:row-active={rowIndex === activeRow}>{rowIndex + 1}</th>
+                <th
+                  class="vector-row-header"
+                  class:row-active={rowIndex === activeRow}
+                  class:header-selected={rowHeaderIsSelected(rowIndex)}
+                  title={`Select vector row ${rowIndex + 1}`}
+                  onclick={(e) => { selectRowAt(rowIndex, e.shiftKey); gridEl?.focus(); }}
+                >{rowIndex + 1}</th>
                 {#each row as cell, colIndex}
                   <td>
                     <button
                       type="button"
                       tabindex="-1"
                       class="vector-cell {symbolClass(rowIndex, colIndex)}"
+                      class:cell-selected={cellIsSelected(rowIndex, colIndex)}
                       class:cell-active={rowIndex === activeRow && colIndex === activeCol}
                       disabled={disabled}
                       title={testCellTitle(rowIndex, colIndex)}
-                      onclick={() => selectCell(rowIndex, colIndex)}
+                      onmousedown={(e) => onCellMouseDown(e, rowIndex, colIndex)}
+                      onmouseenter={() => onCellMouseEnter(rowIndex, colIndex)}
                     >{displayCell(rowIndex, colIndex)}</button>
                   </td>
                 {/each}
@@ -1136,8 +1281,13 @@
   }
   tbody .vector-row-header {
     border-bottom: 1px solid rgba(128, 128, 128, 0.15);
+    cursor: pointer;
   }
   .row-active {
+    color: var(--color-primary-500, #3b82f6);
+  }
+  .header-selected {
+    background: rgba(59, 130, 246, 0.18);
     color: var(--color-primary-500, #3b82f6);
   }
   .vector-cell {
@@ -1153,6 +1303,9 @@
   }
   .vector-cell:hover {
     border-color: var(--color-primary-500, #3b82f6);
+  }
+  .vector-cell.cell-selected {
+    background-image: linear-gradient(rgba(59, 130, 246, 0.22), rgba(59, 130, 246, 0.22));
   }
   .cell-active {
     outline: 2px solid var(--color-primary-500, #3b82f6);

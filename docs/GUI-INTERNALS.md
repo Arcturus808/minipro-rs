@@ -364,6 +364,17 @@ Vector editor invariants:
   `X`; otherwise every new row would falsely conflict with GND/VCC roles.
   Printable-key cell entry must ignore Ctrl/Meta/Alt-modified keys so Ctrl+V
   reaches the paste event instead of being treated as a literal `V` cell edit.
+- Vector selection is one normalized contiguous rectangle backed by
+  anchor/focus coordinates; row, column, and all-table selections are
+  full-width/full-height rectangles rather than separate shapes.
+  `activeRow`/`activeCol` remain the editing cursor, while `selectionKind`
+  only controls directional extension. Mouse drag and Shift+click select
+  rectangles, row/pin headers select rows and columns (pin-header clicks also
+  choose the column-fill target), and the supported keyboard idioms are
+  Shift+Arrow, Shift+Space, Ctrl+Space, Ctrl+Shift+Space, and Ctrl+A. Mutation
+  entry points collapse/re-clamp selection around the restored or resized
+  matrix. Selection is visual/navigation state only so far: copy/paste remain
+  anchored at the active cell until the range-aware clipboard slice.
 - User-level document mutations go through the transaction-aware helpers in
   `logicVectorEditing.ts`; do not assign replacement row/pin-type state
   directly in event handlers. One action is one undo transaction even when

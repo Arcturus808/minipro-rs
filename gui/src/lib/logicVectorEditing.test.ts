@@ -3,11 +3,16 @@ import {
   commitVectorTransaction,
   emptyVectorHistory,
   newVectorRow,
+  normalizeVectorSelection,
   produceVectorDocument,
   redoVectorTransaction,
   resizeVectorDocument,
   undoVectorTransaction,
   vectorDocumentsEqual,
+  vectorSelectionContains,
+  vectorSelectionIsFullColumns,
+  vectorSelectionIsFullRows,
+  vectorSelectionIsSingleCell,
   type VectorDocument,
   type VectorHistoryEntry,
 } from "./logicVectorEditing";
@@ -119,6 +124,37 @@ describe("vector history transactions", () => {
     expect(history.undoStack).toHaveLength(100);
     expect(history.undoStack[0].label).toBe("edit 5");
     expect(history.undoStack.at(-1)?.label).toBe("edit 104");
+  });
+});
+
+describe("vector selection helpers", () => {
+  it("normalizes reversed rectangular anchors and focuses", () => {
+    const selection = normalizeVectorSelection({ row: 3, col: 4 }, { row: 1, col: 2 }, 5, 6);
+    expect(selection).toEqual({ top: 1, bottom: 3, left: 2, right: 4 });
+    expect(vectorSelectionContains(selection!, 2, 3)).toBe(true);
+    expect(vectorSelectionContains(selection!, 4, 3)).toBe(false);
+    expect(vectorSelectionIsSingleCell(selection!)).toBe(false);
+  });
+
+  it("clamps endpoints to the matrix bounds", () => {
+    expect(normalizeVectorSelection({ row: -2, col: 99 }, { row: 99, col: -2 }, 4, 3)).toEqual({
+      top: 0,
+      bottom: 3,
+      left: 0,
+      right: 2,
+    });
+    expect(normalizeVectorSelection({ row: 0, col: 0 }, { row: 0, col: 0 }, 0, 3)).toBeNull();
+  });
+
+  it("detects single-cell, full-row, and full-column selections", () => {
+    const single = normalizeVectorSelection({ row: 1, col: 1 }, { row: 1, col: 1 }, 4, 3)!;
+    const rows = normalizeVectorSelection({ row: 1, col: 0 }, { row: 2, col: 2 }, 4, 3)!;
+    const cols = normalizeVectorSelection({ row: 0, col: 1 }, { row: 3, col: 2 }, 4, 3)!;
+    expect(vectorSelectionIsSingleCell(single)).toBe(true);
+    expect(vectorSelectionIsFullRows(rows, 3)).toBe(true);
+    expect(vectorSelectionIsFullRows(cols, 3)).toBe(false);
+    expect(vectorSelectionIsFullColumns(cols, 4)).toBe(true);
+    expect(vectorSelectionIsFullColumns(rows, 4)).toBe(false);
   });
 });
 
