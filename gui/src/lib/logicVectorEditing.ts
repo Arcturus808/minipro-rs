@@ -110,6 +110,44 @@ export function fitPasteMatrixToSelection(matrix: string[][], rowCount: number, 
   );
 }
 
+export type VectorFillTarget = VectorSelectionRange;
+
+export function vectorFillTarget(
+  selection: VectorSelectionRange,
+  row: number,
+  col: number,
+): VectorFillTarget | null {
+  if (vectorSelectionContains(selection, row, col)) return null;
+  return {
+    top: Math.min(selection.top, row),
+    bottom: Math.max(selection.bottom, row),
+    left: Math.min(selection.left, col),
+    right: Math.max(selection.right, col),
+  };
+}
+
+function positiveModulo(value: number, modulus: number): number {
+  return ((value % modulus) + modulus) % modulus;
+}
+
+export function vectorFillPattern(
+  rows: string[][],
+  selection: VectorSelectionRange,
+  target: VectorFillTarget,
+): string[][] {
+  const sourceHeight = selection.bottom - selection.top + 1;
+  const sourceWidth = selection.right - selection.left + 1;
+  return Array.from({ length: target.bottom - target.top + 1 }, (_, rowOffset) => {
+    const row = target.top + rowOffset;
+    return Array.from({ length: target.right - target.left + 1 }, (_, colOffset) => {
+      const col = target.left + colOffset;
+      const sourceRow = selection.top + positiveModulo(row - selection.top, sourceHeight);
+      const sourceCol = selection.left + positiveModulo(col - selection.left, sourceWidth);
+      return rows[sourceRow]?.[sourceCol] ?? "X";
+    });
+  });
+}
+
 export function cloneVectorRows(rows: string[][]): string[][] {
   return rows.map((row) => [...row]);
 }

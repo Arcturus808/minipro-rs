@@ -285,7 +285,7 @@ gui/
         IcspConnectorDiagram.svelte — ICSP connector diagram (right sidebar; shown when icspMode is "icsp" or "icsp_no_vcc"); renders pin numbering plus per-class signal wiring when a verified table exists
         FuseBitDecoder.svelte   — AVR fuse bit decoder (8-bit grid with named fields, shown in config panel when fuseBitDefs store is non-null)
         LogicTestGrid.svelte    — zoomable color-coded logic test result grid (Ctrl+Scroll zoom, copy-to-clipboard TSV)
-        LogicVectorEditor.svelte — editable logic vector grid with pin-role panel, keyboard/paste bulk entry, row/column operations, transaction undo/redo, test-before-save, and inline Expected/Measured hardware-result diffing
+        LogicVectorEditor.svelte — editable logic vector grid with pin-role panel, keyboard/paste bulk entry, rectangular selection, row/column operations, fill-handle pattern expansion, transaction undo/redo, test-before-save, and inline Expected/Measured hardware-result diffing
         IdentifyResults.svelte  — logic IC identify results table (passing matches only, Select/favorite/deselect buttons)
         SettingsPanel.svelte     — theme, defaults, layout reset, custom database directory picker
         ProgressPanel.svelte     — operation progress + cancel
@@ -386,12 +386,25 @@ Vector editor invariants:
   anchored paste, including full-row pin-one alignment and automatic downward
   row expansion. Paste leaves the affected rectangle selected; clear/cut leave
   the source rectangle selected. Each is one undo transaction.
+- The lower-right fill handle deliberately does not use the spreadsheet
+  one-axis diagonal constraint. Vector fills only repeat discrete symbols —
+  they never extrapolate numeric series or formulas — so the drag target is
+  the rectangular bounding box formed by the source selection and pointer
+  cell. The source rectangle supplies a two-dimensional periodic pattern and
+  remains unchanged; every other cell in the bounding box is overwritten,
+  including partial repetitions. Pure horizontal and vertical fills are the
+  one-dimensional cases of the same rule. During the drag the normal solid
+  selection perimeter is replaced by a dashed perimeter around the complete
+  bounding rectangle; release commits one undo transaction and selects that
+  rectangle. Filling is permissive across pin roles and relies on the normal
+  invalid-cell rendering/validation rather than silently coercing symbols.
 - User-level document mutations go through the transaction-aware helpers in
   `logicVectorEditing.ts`; do not assign replacement row/pin-type state
   directly in event handlers. One action is one undo transaction even when
-  it touches many cells: cell entry/delete, paste expansion, row operations,
-  and column fills are batched. Pin-role edits are included in the same
-  history because roles affect validation and subsequent keyboard entry.
+  it touches many cells: cell entry/delete, paste expansion, fill-handle
+  expansion, row operations, and column fills are batched. Pin-role edits are
+  included in the same history because roles affect validation and subsequent
+  keyboard entry.
   No-op mutations do not pollute the undo stack, a new mutation clears redo,
   and history is capped rather than growing without bound.
 - Undo/redo restores rows plus editor-only pin roles, but pin-role-only

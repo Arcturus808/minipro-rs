@@ -24,6 +24,8 @@
     resizeVectorRows,
     undoVectorTransaction,
     vectorDocumentsEqual,
+    vectorFillPattern,
+    vectorFillTarget,
     vectorRowsEqual,
     vectorSelectionContains,
     vectorSelectionEdges,
@@ -32,6 +34,7 @@
     vectorSelectionIsSingleCell,
     type VectorCellCoord,
     type VectorDocument,
+    type VectorFillTarget,
     type VectorHistory,
     type VectorSelectionRange,
   } from "../logicVectorEditing";
@@ -83,6 +86,8 @@
   let selectionFocusCoord = $state<VectorCellCoord | null>(null);
   let selectionKind = $state<"cell" | "rows" | "columns" | "all">("cell");
   let dragSelecting = $state(false);
+  let fillDragging = $state(false);
+  let fillPreviewTarget = $state<VectorFillTarget | null>(null);
   let cellSize = $state(26);
   let gridEl: HTMLDivElement | null = null;
   let editorEl: HTMLDivElement | null = null;
@@ -440,12 +445,52 @@
     dragSelecting = true;
   }
 
+  function startFillDrag(e: MouseEvent) {
+    if (e.button !== 0 || vectorMutationLocked) return;
+    e.preventDefault();
+    e.stopPropagation();
+    fillDragging = true;
+    fillPreviewTarget = null;
+    gridEl?.focus();
+  }
+
+  function updateFillPreview(row: number, col: number) {
+    fillPreviewTarget = selectionRange ? vectorFillTarget(selectionRange, row, col) : null;
+  }
+
   function onCellMouseEnter(row: number, col: number) {
-    if (dragSelecting) setCellSelection(row, col, true);
+    if (fillDragging) {
+      updateFillPreview(row, col);
+    } else if (dragSelecting) {
+      setCellSelection(row, col, true);
+    }
+  }
+
+  function commitFillPreview() {
+    const target = fillPreviewTarget;
+    const source = selectionRange;
+    fillPreviewTarget = null;
+    if (!target || !source || vectorMutationBlocked()) return;
+    const pattern = vectorFillPattern(rows, source, target);
+    commitVectorEdit("fill vector pattern", (draft) => {
+      for (let r = 0; r < pattern.length; r++) {
+        for (let c = 0; c < pattern[r].length; c++) {
+          const row = target.top + r;
+          const col = target.left + c;
+          if (vectorSelectionContains(source, row, col)) continue;
+          draft.rows[row][col] = pattern[r][c];
+        }
+      }
+    });
+    selectPastedRectangle(target.top, target.left, target.bottom, target.right);
   }
 
   function endDragSelection() {
     dragSelecting = false;
+    if (fillDragging) {
+      fillDragging = false;
+      commitFillPreview();
+    }
   }
 
   function cellIsSelected(row: number, col: number): boolean {
@@ -453,6 +498,7 @@
   }
 
   function cellSelectionEdgeClasses(row: number, col: number): string {
+    if (fillPreviewTarget) return "";
     const edges = selectionRange ? vectorSelectionEdges(selectionRange, row, col) : null;
     if (!edges) return "";
     return [
@@ -460,6 +506,21 @@
       edges.right ? "selection-right" : "",
       edges.bottom ? "selection-bottom" : "",
       edges.left ? "selection-left" : "",
+    ].filter(Boolean).join(" ");
+  }
+
+  function fillPreviewClasses(row: number, col: number): string {
+    if (!fillPreviewTarget || !vectorSelectionContains(fillPreviewTarget, row, col)) return "";
+    const edges = vectorSelectionEdges(fillPreviewTarget, row, col);
+    if (!edges) return "";
+    const inSource = selectionRange !== null && vectorSelectionContains(selectionRange, row, col);
+    return [
+      "fill-edge",
+      inSource ? "" : "fill-preview",
+      edges.top ? "fill-top" : "",
+      edges.right ? "fill-right" : "",
+      edges.bottom ? "fill-bottom" : "",
+      edges.left ? "fill-left" : "",
     ].filter(Boolean).join(" ");
   }
 
@@ -920,7 +981,7 @@
     <div class="space-y-1">
       <p>Each row applies its input symbols, pulses any C pins, then measures output symbols. There is no reset between rows: sequential logic state persists into the next row.</p>
       <p>The programmer runs the complete sequence twice — once with output pull-ups and once with pull-downs to detect Z — so stateful tests must also pass when the second pass starts from the first pass's end state.</p>
-      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Ctrl+C copies the selected rectangle; Ctrl+X cuts it; Copy table copies everything. Delete clears the selection, preserving power-pin constants. Paste TSV/CSV spreadsheet rows with Ctrl+V; a single copied cell fills the selected rectangle, and exact-size multiples tile. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
+      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Ctrl+C copies the selected rectangle; Ctrl+X cuts it; Copy table copies everything. Delete clears the selection, preserving power-pin constants. Paste TSV/CSV spreadsheet rows with Ctrl+V; a single copied cell fills the selected rectangle, and exact-size multiples tile. Drag the lower-right fill handle to repeat the selected pattern across the previewed bounding rectangle, including diagonally in both dimensions; the original selection remains unchanged. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
     </div>
   </details>
 
@@ -1099,14 +1160,25 @@
                     <button
                       type="button"
                       tabindex="-1"
-                      class="vector-cell {symbolClass(rowIndex, colIndex)} {cellSelectionEdgeClasses(rowIndex, colIndex)}"
+                      class="vector-cell {symbolClass(rowIndex, colIndex)} {cellSelectionEdgeClasses(rowIndex, colIndex)} {fillPreviewClasses(rowIndex, colIndex)}"
                       class:cell-selected={cellIsSelected(rowIndex, colIndex)}
                       class:cell-active={rowIndex === activeRow && colIndex === activeCol}
+                      class:fill-handle-cell={selectionRange !== null && rowIndex === selectionRange.bottom && colIndex === selectionRange.right && !vectorMutationLocked}
                       disabled={disabled}
                       title={testCellTitle(rowIndex, colIndex)}
                       onmousedown={(e) => onCellMouseDown(e, rowIndex, colIndex)}
                       onmouseenter={() => onCellMouseEnter(rowIndex, colIndex)}
-                    >{displayCell(rowIndex, colIndex)}</button>
+                    >
+                      {displayCell(rowIndex, colIndex)}
+                      {#if selectionRange && rowIndex === selectionRange.bottom && colIndex === selectionRange.right && !vectorMutationLocked}
+                        <span
+                          class="vector-fill-handle"
+                          role="presentation"
+                          title="Drag to repeat the selected pattern"
+                          onmousedown={startFillDrag}
+                        ></span>
+                      {/if}
+                    </button>
                   </td>
                 {/each}
               </tr>
@@ -1424,6 +1496,37 @@
   .vector-cell.selection-right::after { border-right-width: 2px; }
   .vector-cell.selection-bottom::after { border-bottom-width: 2px; }
   .vector-cell.selection-left::after { border-left-width: 2px; }
+  .vector-cell.fill-preview {
+    background-image: linear-gradient(rgba(59, 130, 246, 0.12), rgba(59, 130, 246, 0.12));
+  }
+  .vector-cell.fill-edge::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    box-sizing: border-box;
+    border: 0 dashed var(--color-primary-500, #3b82f6);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .vector-cell.fill-top::before { border-top-width: 2px; }
+  .vector-cell.fill-right::before { border-right-width: 2px; }
+  .vector-cell.fill-bottom::before { border-bottom-width: 2px; }
+  .vector-cell.fill-left::before { border-left-width: 2px; }
+  .fill-handle-cell {
+    z-index: 2;
+  }
+  .vector-fill-handle {
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    width: 7px;
+    height: 7px;
+    box-sizing: border-box;
+    background: var(--color-primary-500, #3b82f6);
+    border: 1px solid var(--bg-color, #fff);
+    cursor: crosshair;
+    z-index: 3;
+  }
   .cell-active {
     outline: 2px solid var(--color-primary-500, #3b82f6);
     outline-offset: -2px;

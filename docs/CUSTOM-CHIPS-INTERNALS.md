@@ -215,7 +215,7 @@ rows cross the frontend/backend boundary as one space-separated symbol
 string per vector. The paste parser accepts TSV/CSV/whitespace data,
 expands contiguous symbol runs, preserves empty delimited cells as `X`,
 and strips the `Vec`/`PinN` header plus leading row-number column emitted
-by the editor's own Copy TSV button. Row insert/duplicate/delete/reorder,
+by the editor's own Copy table button. Row insert/duplicate/delete/reorder,
 set-column operations, paste expansion, keyboard cell entry, and editor-only
 pin-role changes mutate only the frontend document; backend write plans
 still replace vector XML atomically. Rows created by add/insert or paste
@@ -240,6 +240,16 @@ inventing symbols. Delete/Backspace clears the selected rectangle, and Ctrl+X
 copies before clearing; because strict power pins have no blank state, clearing
 uses role-safe neutral symbols (`G`/`V` for power, `X` elsewhere). If the
 clipboard write fails, cut must not clear anything.
+
+The lower-right fill handle expands the selected rectangle to the bounding
+rectangle formed with the drag endpoint. Unlike spreadsheet autofill, diagonal
+drags are not constrained to one axis: vector fill only repeats discrete
+symbols, never extrapolates series, so the source pattern tiles periodically
+in both dimensions across that bounding rectangle. Source cells remain
+unchanged, partial repetitions are allowed, pure horizontal/vertical drags
+are one-dimensional cases of the same operation, cross-role results rely on
+normal validation marking rather than coercion, and each release commits one
+undo transaction before selecting the complete bounding rectangle.
 
 `test_logic_vectors` is the test-before-save command. It validates the
 rows and voltage, builds a rootless in-memory LOGIC fragment named

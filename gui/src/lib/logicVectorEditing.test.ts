@@ -12,6 +12,8 @@ import {
   resizeVectorDocument,
   undoVectorTransaction,
   vectorDocumentsEqual,
+  vectorFillPattern,
+  vectorFillTarget,
   vectorSelectionContains,
   vectorSelectionEdges,
   vectorSelectionIsFullColumns,
@@ -210,6 +212,57 @@ describe("paste matrix fitting", () => {
 
   it("clips a source larger than the target selection", () => {
     expect(fitPasteMatrixToSelection([["0", "1"], ["H", "L"]], 1, 1)).toEqual([["0"]]);
+  });
+});
+
+describe("vector fill helpers", () => {
+  const selection = { top: 1, bottom: 2, left: 2, right: 3 };
+
+  it("creates bounding fill targets outside the selection", () => {
+    expect(vectorFillTarget(selection, 4, 3)).toEqual({ top: 1, bottom: 4, left: 2, right: 3 });
+    expect(vectorFillTarget(selection, 0, 3)).toEqual({ top: 0, bottom: 2, left: 2, right: 3 });
+    expect(vectorFillTarget(selection, 2, 5)).toEqual({ top: 1, bottom: 2, left: 2, right: 5 });
+    expect(vectorFillTarget(selection, 2, 0)).toEqual({ top: 1, bottom: 2, left: 0, right: 3 });
+    expect(vectorFillTarget(selection, 4, 5)).toEqual({ top: 1, bottom: 4, left: 2, right: 5 });
+    expect(vectorFillTarget(selection, 1, 2)).toBeNull();
+  });
+
+  it("repeats rectangular patterns in both dimensions including partial repetitions", () => {
+    const rows = [
+      ["X", "X", "X", "X", "X"],
+      ["X", "X", "0", "1", "X"],
+      ["X", "X", "L", "H", "X"],
+      ["X", "X", "X", "X", "X"],
+    ];
+    const target = vectorFillTarget(selection, 3, 4)!;
+    expect(vectorFillPattern(rows, selection, target)).toEqual([
+      ["0", "1", "0"],
+      ["L", "H", "L"],
+      ["0", "1", "0"],
+    ]);
+  });
+
+  it("repeats rectangular patterns upward and leftward without reversing them", () => {
+    const rows = [
+      ["X", "X", "X", "X"],
+      ["X", "X", "0", "1"],
+      ["X", "X", "L", "H"],
+    ];
+    const target = vectorFillTarget(selection, 0, 1)!;
+    expect(vectorFillPattern(rows, selection, target)).toEqual([
+      ["H", "L", "H"],
+      ["1", "0", "1"],
+      ["H", "L", "H"],
+    ]);
+  });
+
+  it("repeats a single cell across a diagonal target rectangle", () => {
+    const single = { top: 0, bottom: 0, left: 0, right: 0 };
+    const target = vectorFillTarget(single, 1, 1)!;
+    expect(vectorFillPattern([["0"]], single, target)).toEqual([
+      ["0", "0"],
+      ["0", "0"],
+    ]);
   });
 });
 
