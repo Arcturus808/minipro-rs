@@ -206,12 +206,14 @@ export function redoVectorTransaction(
   };
 }
 
+export function neutralVectorCell(pinType: string): string {
+  if (pinType === "ground") return "G";
+  if (pinType === "vcc") return "V";
+  return "X";
+}
+
 export function newVectorRow(pins: number, pinTypes: string[]): string[] {
-  return Array.from({ length: pins }, (_, col) => {
-    if (pinTypes[col] === "ground") return "G";
-    if (pinTypes[col] === "vcc") return "V";
-    return "X";
-  });
+  return Array.from({ length: pins }, (_, col) => neutralVectorCell(pinTypes[col]));
 }
 
 export function resizeVectorRows(rows: string[][], pins: number): string[][] {

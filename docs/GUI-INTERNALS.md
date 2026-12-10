@@ -375,13 +375,17 @@ Vector editor invariants:
   entry points collapse/re-clamp selection around the restored or resized
   matrix. Ctrl+C copies only the normalized rectangle as a bare symbol matrix;
   Copy table remains the explicit whole-table export with headers/vector
-  numbers. A multi-cell selection is the paste target: one copied cell fills
-  it, exact-dimension multiples tile without partial repetition, and otherwise
-  the source pastes once from the top-left clipped to the selection. Ragged
-  whitespace rows preserve holes rather than overwriting those cells. A single
-  active cell retains the legacy permissive anchored paste, including full-row
-  pin-one alignment and automatic downward row expansion. Paste leaves the
-  affected rectangle selected and remains one undo transaction.
+  numbers. Ctrl+X copies the rectangle before clearing it. Delete/Backspace
+  and cut clear the rectangle with role-safe neutral symbols (`X` except
+  strict power pins, which remain `G`/`V`); clipboard failure must prevent the
+  destructive half of cut. A multi-cell selection is the paste target: one
+  copied cell fills it, exact-dimension multiples tile without partial
+  repetition, and otherwise the source pastes once from the top-left clipped
+  to the selection. Ragged whitespace rows preserve holes rather than
+  overwriting those cells. A single active cell retains the legacy permissive
+  anchored paste, including full-row pin-one alignment and automatic downward
+  row expansion. Paste leaves the affected rectangle selected; clear/cut leave
+  the source rectangle selected. Each is one undo transaction.
 - User-level document mutations go through the transaction-aware helpers in
   `logicVectorEditing.ts`; do not assign replacement row/pin-type state
   directly in event handlers. One action is one undo transaction even when

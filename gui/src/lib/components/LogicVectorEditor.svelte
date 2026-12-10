@@ -15,6 +15,7 @@
     commitVectorTransaction,
     emptyVectorHistory,
     fitPasteMatrixToSelection,
+    neutralVectorCell,
     newVectorRow,
     normalizeVectorSelection,
     produceVectorDocument,
@@ -32,6 +33,7 @@
     type VectorCellCoord,
     type VectorDocument,
     type VectorHistory,
+    type VectorSelectionRange,
   } from "../logicVectorEditing";
 
   type PinType = "input" | "output" | "clock" | "ground" | "vcc" | "mixed" | "unused";
@@ -386,6 +388,11 @@
     const commandKey = e.ctrlKey || e.metaKey;
     const lowerKey = key.toLowerCase();
     if (handleUndoRedoKeydown(e)) return;
+    if (commandKey && lowerKey === "x") {
+      e.preventDefault();
+      void cutSelection();
+      return;
+    }
     if (commandKey && lowerKey === "c") {
       e.preventDefault();
       void copySelection();
@@ -411,7 +418,7 @@
     if (key === "Tab") { e.preventDefault(); moveActive(0, e.shiftKey ? -1 : 1); return; }
     if (key === "Delete" || key === "Backspace") {
       e.preventDefault();
-      replaceCell(activeRow, activeCol, "X");
+      if (selectionRange) clearSelectionRange(selectionRange);
       return;
     }
     if (key.length === 1 && (commandKey || e.altKey)) return;
@@ -685,16 +692,46 @@
     resultsCopyTimer = setTimeout(() => (resultsCopied = false), 1500);
   }
 
-  async function copySelection() {
-    const selection = selectionRange;
-    if (!selection) return;
-    const text = rows.slice(selection.top, selection.bottom + 1)
+  function selectionAsTsv(selection: VectorSelectionRange): string {
+    return rows.slice(selection.top, selection.bottom + 1)
       .map((row) => row.slice(selection.left, selection.right + 1).join("\t"))
       .join("\n");
+  }
+
+  async function writeSelectionClipboard(text: string): Promise<boolean> {
     try {
       await invoke("plugin:clipboard-manager|write_text", { text });
+      return true;
     } catch (e) {
       editorMessage = `Could not copy the selection: ${e}`;
+      return false;
+    }
+  }
+
+  async function copySelection() {
+    if (!selectionRange) return;
+    await writeSelectionClipboard(selectionAsTsv(selectionRange));
+  }
+
+  function clearSelectionRange(selection: VectorSelectionRange): boolean {
+    const single = vectorSelectionIsSingleCell(selection);
+    return commitVectorEdit(
+      single ? `clear vector ${selection.top + 1}, pin ${selection.left + 1}` : "clear selected vector cells",
+      (draft) => {
+        for (let row = selection.top; row <= selection.bottom; row++) {
+          for (let col = selection.left; col <= selection.right; col++) {
+            draft.rows[row][col] = neutralVectorCell(draft.pinTypes[col]);
+          }
+        }
+      },
+    );
+  }
+
+  async function cutSelection() {
+    const selection = selectionRange;
+    if (!selection || vectorMutationBlocked()) return;
+    if (await writeSelectionClipboard(selectionAsTsv(selection))) {
+      clearSelectionRange(selection);
     }
   }
 
@@ -883,7 +920,7 @@
     <div class="space-y-1">
       <p>Each row applies its input symbols, pulses any C pins, then measures output symbols. There is no reset between rows: sequential logic state persists into the next row.</p>
       <p>The programmer runs the complete sequence twice — once with output pull-ups and once with pull-downs to detect Z — so stateful tests must also pass when the second pass starts from the first pass's end state.</p>
-      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Ctrl+C copies the selected rectangle; Copy table copies everything. Paste TSV/CSV spreadsheet rows with Ctrl+V; a single copied cell fills the selected rectangle, and exact-size multiples tile. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
+      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Ctrl+C copies the selected rectangle; Ctrl+X cuts it; Copy table copies everything. Delete clears the selection, preserving power-pin constants. Paste TSV/CSV spreadsheet rows with Ctrl+V; a single copied cell fills the selected rectangle, and exact-size multiples tile. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
     </div>
   </details>
 

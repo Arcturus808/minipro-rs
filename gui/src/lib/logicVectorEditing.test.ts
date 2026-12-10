@@ -3,6 +3,7 @@ import {
   commitVectorTransaction,
   emptyVectorHistory,
   fitPasteMatrixToSelection,
+  neutralVectorCell,
   newVectorRow,
   normalizePasteMatrix,
   normalizeVectorSelection,
@@ -215,6 +216,13 @@ describe("paste matrix fitting", () => {
 describe("newVectorRow", () => {
   it("uses ignore cells except for strict power-pin constants", () => {
     expect(newVectorRow(5, ["input", "ground", "vcc", "mixed", "unused"])).toEqual(["X", "G", "V", "X", "X"]);
+  });
+
+  it("uses strict power constants as role-safe neutral cells", () => {
+    expect(neutralVectorCell("ground")).toBe("G");
+    expect(neutralVectorCell("vcc")).toBe("V");
+    expect(neutralVectorCell("input")).toBe("X");
+    expect(neutralVectorCell("output")).toBe("X");
   });
 });
 

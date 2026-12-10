@@ -236,7 +236,10 @@ multiples tile without partial repetition, and other sources paste once from
 the top-left clipped to the selection. With only one active cell, the legacy
 permissive anchor behavior remains: full-width rows align to pin 1 and pasted
 matrices may append rows. Ragged paste rows leave holes unchanged rather than
-inventing symbols.
+inventing symbols. Delete/Backspace clears the selected rectangle, and Ctrl+X
+copies before clearing; because strict power pins have no blank state, clearing
+uses role-safe neutral symbols (`G`/`V` for power, `X` elsewhere). If the
+clipboard write fails, cut must not clear anything.
 
 `test_logic_vectors` is the test-before-save command. It validates the
 rows and voltage, builds a rootless in-memory LOGIC fragment named
