@@ -299,6 +299,33 @@ export function newVectorRow(pins: number, pinTypes: string[]): string[] {
   return Array.from({ length: pins }, (_, col) => neutralVectorCell(pinTypes[col]));
 }
 
+export function insertVectorRows(
+  rows: string[][],
+  pinTypes: string[],
+  pins: number,
+  index: number,
+  count: number,
+): string[][] {
+  const target = clampIndex(index, rows.length);
+  const inserted = Array.from({ length: Math.max(0, count) }, () => newVectorRow(pins, pinTypes));
+  return [...rows.slice(0, target), ...inserted, ...rows.slice(target)];
+}
+
+export function duplicateVectorRows(rows: string[][], top: number, bottom: number): string[][] {
+  if (rows.length === 0) return [];
+  const start = clampIndex(Math.min(top, bottom), rows.length - 1);
+  const end = clampIndex(Math.max(top, bottom), rows.length - 1);
+  const copies = rows.slice(start, end + 1).map((row) => [...row]);
+  return [...rows.slice(0, end + 1), ...copies, ...rows.slice(end + 1)];
+}
+
+export function deleteVectorRows(rows: string[][], top: number, bottom: number): string[][] {
+  if (rows.length === 0) return [];
+  const start = clampIndex(Math.min(top, bottom), rows.length - 1);
+  const end = clampIndex(Math.max(top, bottom), rows.length - 1);
+  return rows.filter((_, index) => index < start || index > end);
+}
+
 export function resizeVectorRows(rows: string[][], pins: number): string[][] {
   return rows.map((row) => {
     const next = row.slice(0, pins);

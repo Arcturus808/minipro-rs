@@ -249,12 +249,15 @@ uses the normal range-aware paste path. Paste as new rows below inserts the
 parsed matrix below the selected rectangle, aligned to pin 1; inserted rows
 are complete neutral rows before matrix cells are written, so narrow data
 leaves strict power pins at `G`/`V` and other trailing cells at `X`, while
-excess columns clip with a warning. Row insert/duplicate/delete actions are
-currently active-row operations even for multi-row selections. Fill
-selection with X is literal rather than role-safe, so it can intentionally
-produce visibly invalid strict-power cells. Keyboard menu navigation keeps
-focus inside the menu, and Escape stops at the menu rather than closing the
-surrounding custom-entry modal.
+excess columns clip with a warning. Row insert/duplicate/delete actions use
+the rows geometrically intersected by the visible selection, independent of
+how that selection was created; multi-row menu labels disclose the count,
+duplicated blocks land immediately below the source rows, and deletion is
+disabled when it would leave no vector rows. Fill selection with X is
+literal rather than role-safe, so it can intentionally produce visibly
+invalid strict-power cells. Keyboard menu navigation keeps focus inside the
+menu, and Escape stops at the menu rather than closing the surrounding
+custom-entry modal.
 
 The lower-right fill handle expands the selected rectangle to the bounding
 rectangle formed with the drag endpoint. Unlike spreadsheet autofill, diagonal

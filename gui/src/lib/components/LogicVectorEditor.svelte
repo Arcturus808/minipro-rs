@@ -14,8 +14,11 @@
   import {
     cloneVectorDocument,
     commitVectorTransaction,
+    deleteVectorRows,
+    duplicateVectorRows,
     emptyVectorHistory,
     fitPasteMatrixToSelection,
+    insertVectorRows,
     neutralVectorCell,
     newVectorRow,
     normalizeVectorSelection,
@@ -96,6 +99,8 @@
   let selectionFocusCoord = $state<VectorCellCoord | null>(null);
   let selectionKind = $state<"cell" | "rows" | "columns" | "all">("cell");
   let dragSelecting = $state(false);
+  let rowDragSelecting = $state(false);
+  let columnDragSelecting = $state(false);
   let fillDragging = $state(false);
   let fillPreviewTarget = $state<VectorFillTarget | null>(null);
   let vectorContextMenu = $state<VectorContextMenuState | null>(null);
@@ -128,6 +133,14 @@
       rows.length,
       pins,
     );
+  });
+  let rowOperationSpan = $derived.by(() => {
+    if (!selectionRange) return { top: activeRow, bottom: activeRow, count: 1 };
+    return {
+      top: selectionRange.top,
+      bottom: selectionRange.bottom,
+      count: selectionRange.bottom - selectionRange.top + 1,
+    };
   });
   let lastHistoryKey: string | undefined;
 
@@ -462,6 +475,31 @@
     dragSelecting = true;
   }
 
+  function onRowHeaderMouseDown(e: MouseEvent, row: number) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    selectRowAt(row, e.shiftKey);
+    gridEl?.focus();
+    rowDragSelecting = true;
+  }
+
+  function onRowHeaderMouseEnter(row: number) {
+    if (rowDragSelecting) selectRowAt(row, true);
+  }
+
+  function onColumnHeaderMouseDown(e: MouseEvent, col: number) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    columnPin = col + 1;
+    selectColumnAt(col, e.shiftKey);
+    gridEl?.focus();
+    columnDragSelecting = true;
+  }
+
+  function onColumnHeaderMouseEnter(col: number) {
+    if (columnDragSelecting) selectColumnAt(col, true);
+  }
+
   function startFillDrag(e: MouseEvent) {
     if (e.button !== 0 || vectorMutationLocked) return;
     e.preventDefault();
@@ -504,6 +542,8 @@
 
   function endDragSelection() {
     dragSelecting = false;
+    rowDragSelecting = false;
+    columnDragSelecting = false;
     if (fillDragging) {
       fillDragging = false;
       commitFillPreview();
@@ -668,36 +708,35 @@
     }
   }
 
-  function insertRowAt(index: number) {
+  function insertRowsAt(index: number, count: number, position: "above" | "below") {
     const target = Math.max(0, Math.min(rows.length, index));
-    const label = target <= activeRow ? "insert row above" : "insert row below";
-    if (mutateRows(label, (next) => {
-      next.splice(target, 0, newVectorRow(pins, pinTypes));
-      return next;
-    })) {
+    const label = count === 1 ? `insert row ${position}` : `insert ${count} rows ${position}`;
+    if (mutateRows(label, (next) => insertVectorRows(next, pinTypes, pins, target, count))) {
       activeRow = target;
       collapseSelectionToActive();
     }
   }
 
   function insertRow() {
-    insertRowAt(activeRow + 1);
+    insertRowsAt(rowOperationSpan.bottom + 1, rowOperationSpan.count, "below");
   }
 
   function duplicateRow() {
-    if (mutateRows("duplicate row", (next) => {
-      next.splice(activeRow + 1, 0, [...next[activeRow]]);
-      return next;
-    })) {
-      activeRow++;
+    const span = rowOperationSpan;
+    const label = span.count === 1 ? "duplicate row" : `duplicate ${span.count} selected rows`;
+    if (mutateRows(label, (next) => duplicateVectorRows(next, span.top, span.bottom))) {
+      activeRow = span.bottom + 1;
       collapseSelectionToActive();
     }
   }
 
   function deleteRow() {
-    if (rows.length <= 1) return;
-    if (mutateRows("delete row", (next) => next.filter((_, i) => i !== activeRow))) {
-      activeRow = Math.min(activeRow, rows.length - 1);
+    const span = rowOperationSpan;
+    if (span.count >= rows.length) return;
+    const label = span.count === 1 ? "delete row" : `delete ${span.count} selected rows`;
+    const remainingRows = rows.length - span.count;
+    if (mutateRows(label, (next) => deleteVectorRows(next, span.top, span.bottom))) {
+      activeRow = Math.min(span.top, remainingRows - 1);
       collapseSelectionToActive();
     }
   }
@@ -1134,7 +1173,7 @@
     <div class="space-y-1">
       <p>Each row applies its input symbols, pulses any C pins, then measures output symbols. There is no reset between rows: sequential logic state persists into the next row.</p>
       <p>The programmer runs the complete sequence twice — once with output pull-ups and once with pull-downs to detect Z — so stateful tests must also pass when the second pass starts from the first pass's end state.</p>
-      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Ctrl+C copies the selected rectangle; Ctrl+X cuts it; Copy table copies everything. Delete clears the selection, preserving power-pin constants. Paste TSV/CSV spreadsheet rows with Ctrl+V; a single copied cell fills the selected rectangle, and exact-size multiples tile. Right-click the grid, or press Shift+F10 or the Menu key, for clipboard, paste, active-row, fill, and selection actions. Paste as new rows below inserts complete rows below the selection aligned to pin 1; missing trailing cells use neutral power-safe symbols. Fill selection with X is literal, unlike Delete. Drag the lower-right fill handle to repeat the selected pattern across the previewed bounding rectangle, including diagonally in both dimensions; the original selection remains unchanged. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
+      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Ctrl+C copies the selected rectangle; Ctrl+X cuts it; Copy table copies everything. Delete clears the selection, preserving power-pin constants. Paste TSV/CSV spreadsheet rows with Ctrl+V; a single copied cell fills the selected rectangle, and exact-size multiples tile. Right-click the grid, or press Shift+F10 or the Menu key, for clipboard, paste, row, fill, and selection actions. Row insert/duplicate/delete operations act on every vector row intersected by the selection and disclose the count when multiple rows are affected. Paste as new rows below inserts complete rows below the selection aligned to pin 1; missing trailing cells use neutral power-safe symbols. Fill selection with X is literal, unlike Delete. Drag the lower-right fill handle to repeat the selected pattern across the previewed bounding rectangle, including diagonally in both dimensions; the original selection remains unchanged. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
     </div>
   </details>
 
@@ -1234,9 +1273,9 @@
         </button>
         <span class="toolbar-separator"></span>
         <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked} onclick={addRow}>Add row</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Insert blank row below active row" disabled={vectorMutationLocked} onclick={insertRow}>Ins</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Duplicate active row below" disabled={vectorMutationLocked} onclick={duplicateRow}>Dup</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Delete active row" disabled={vectorMutationLocked || rows.length <= 1} onclick={deleteRow}>Del</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title={rowOperationSpan.count === 1 ? "Insert blank row below active row" : `Insert ${rowOperationSpan.count} blank rows below selected rows`} disabled={vectorMutationLocked} onclick={insertRow}>Ins</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title={rowOperationSpan.count === 1 ? "Duplicate active row below" : `Duplicate ${rowOperationSpan.count} selected rows below`} disabled={vectorMutationLocked} onclick={duplicateRow}>Dup</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title={rowOperationSpan.count >= rows.length ? "At least one vector row must remain" : rowOperationSpan.count === 1 ? "Delete active row" : `Delete ${rowOperationSpan.count} selected rows`} disabled={vectorMutationLocked || rowOperationSpan.count >= rows.length} onclick={deleteRow}>Del</button>
         <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Move active vector row up" disabled={vectorMutationLocked || activeRow === 0} onclick={() => moveRow(-1)}>Row ↑</button>
         <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Move active vector row down" disabled={vectorMutationLocked || activeRow >= rows.length - 1} onclick={() => moveRow(1)}>Row ↓</button>
         <span class="toolbar-separator"></span>
@@ -1295,7 +1334,8 @@
                   class="vector-pin-header"
                   class:header-selected={columnHeaderIsSelected(col)}
                   title={`Pin ${col + 1}: ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}; click to select column`}
-                  onclick={(e) => { columnPin = col + 1; selectColumnAt(col, e.shiftKey); gridEl?.focus(); }}
+                  onmousedown={(e) => onColumnHeaderMouseDown(e, col)}
+                  onmouseenter={() => onColumnHeaderMouseEnter(col)}
                   oncontextmenu={(e) => openVectorContextMenu(e, 0, col, "column")}
                 >{col + 1}</th>
               {/each}
@@ -1309,7 +1349,8 @@
                   class:row-active={rowIndex === activeRow}
                   class:header-selected={rowHeaderIsSelected(rowIndex)}
                   title={`Select vector row ${rowIndex + 1}`}
-                  onclick={(e) => { selectRowAt(rowIndex, e.shiftKey); gridEl?.focus(); }}
+                  onmousedown={(e) => onRowHeaderMouseDown(e, rowIndex)}
+                  onmouseenter={() => onRowHeaderMouseEnter(rowIndex)}
                   oncontextmenu={(e) => openVectorContextMenu(e, rowIndex, 0, "row")}
                 >{rowIndex + 1}</th>
                 {#each row as cell, colIndex}
@@ -1371,17 +1412,17 @@
             <span>Paste as new rows below</span>
           </button>
           <div class="vector-context-separator" role="separator"></div>
-          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => insertRowAt(activeRow))}>
-            <span>Insert row above</span>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => insertRowsAt(rowOperationSpan.top, rowOperationSpan.count, "above"))}>
+            <span>{rowOperationSpan.count === 1 ? "Insert row above" : `Insert ${rowOperationSpan.count} rows above`}</span>
           </button>
-          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => insertRowAt(activeRow + 1))}>
-            <span>Insert row below</span>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => insertRowsAt(rowOperationSpan.bottom + 1, rowOperationSpan.count, "below"))}>
+            <span>{rowOperationSpan.count === 1 ? "Insert row below" : `Insert ${rowOperationSpan.count} rows below`}</span>
           </button>
           <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => duplicateRow())}>
-            <span>Duplicate active row</span>
+            <span>{rowOperationSpan.count === 1 ? "Duplicate active row" : `Duplicate ${rowOperationSpan.count} selected rows`}</span>
           </button>
-          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column" || rows.length <= 1} onclick={() => runVectorContextAction(() => deleteRow())}>
-            <span>Delete active row</span>
+          <button type="button" role="menuitem" class="vector-context-item" title={rowOperationSpan.count >= rows.length ? "At least one vector row must remain" : undefined} disabled={vectorMutationLocked || vectorContextMenu.target === "column" || rowOperationSpan.count >= rows.length} onclick={() => runVectorContextAction(() => deleteRow())}>
+            <span>{rowOperationSpan.count === 1 ? "Delete active row" : `Delete ${rowOperationSpan.count} selected rows`}</span>
           </button>
           <div class="vector-context-separator" role="separator"></div>
           <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked} onclick={() => runVectorContextAction(() => fillSelectionWithX())}>
@@ -1633,6 +1674,7 @@
     border-spacing: 0;
     font-family: "Hack", "Consolas", monospace;
     font-size: calc(var(--cell-size) * 0.42);
+    user-select: none;
   }
   .vector-pin-header, .vector-row-header {
     position: sticky;

@@ -369,11 +369,11 @@ Vector editor invariants:
   full-width/full-height rectangles rather than separate shapes.
   `activeRow`/`activeCol` remain the editing cursor, while `selectionKind`
   only controls directional extension. Mouse drag and Shift+click select
-  rectangles, row/pin headers select rows and columns (pin-header clicks also
-  choose the column-fill target), and the supported keyboard idioms are
-  Shift+Arrow, Shift+Space, Ctrl+Space, Ctrl+Shift+Space, and Ctrl+A. Mutation
-  entry points collapse/re-clamp selection around the restored or resized
-  matrix. Ctrl+C copies only the normalized rectangle as a bare symbol matrix;
+  rectangles, row/pin headers click or drag-select rows and columns
+  (pin-header clicks also choose the column-fill target), and the supported
+  keyboard idioms are Shift+Arrow, Shift+Space, Ctrl+Space, Ctrl+Shift+Space,
+  and Ctrl+A. Mutation entry points collapse/re-clamp selection around the
+  restored or resized matrix. Ctrl+C copies only the normalized rectangle as a bare symbol matrix;
   Copy table remains the explicit whole-table export with headers/vector
   numbers. Ctrl+X copies the rectangle before clearing it. Delete/Backspace
   and cut clear the rectangle with role-safe neutral symbols (`X` except
@@ -400,11 +400,22 @@ Vector editor invariants:
   parses the same clipboard formats, inserts complete rows below the selected
   rectangle aligned to pin 1, seeds missing cells with role-safe neutral
   symbols, clips excess columns with a warning, selects the inserted block,
-  and commits as one undo transaction. In this implementation insert,
-  duplicate, and delete row menu actions are explicitly active-row operations
-  even when the selection spans multiple rows. Fill selection with X is
-  deliberately literal and permissive, unlike role-safe Delete/Backspace
-  clearing; strict power cells can therefore become visibly invalid `X`.
+  and commits as one undo transaction. Fill selection with X is deliberately
+  literal and permissive, unlike role-safe Delete/Backspace clearing; strict
+  power cells can therefore become visibly invalid `X`.
+- Structural row insert/duplicate/delete operations use the rows
+  geometrically intersected by the visible selection, regardless of whether
+  that selection was created by cell dragging, row/column headers, or
+  keyboard shortcuts. The menu labels disclose multi-row counts. Insertion
+  places that many neutral rows above or below the selected row span,
+  duplication copies complete rows in order immediately below the source
+  block, and deletion removes the complete intersected rows. Deletion is
+  disabled whenever it would leave the table empty. Toolbar buttons use the
+  same row span but keep static visible labels, with counts confined to
+  tooltips: selection-dependent control widths can move the grid during an
+  active drag and create a hit-testing/layout feedback loop. The vector grid
+  also disables native text selection so header-initiated drags remain row or
+  column selection gestures rather than browser text selection.
 - The lower-right fill handle deliberately does not use the spreadsheet
   one-axis diagonal constraint. Vector fills only repeat discrete symbols —
   they never extrapolate numeric series or formulas — so the drag target is

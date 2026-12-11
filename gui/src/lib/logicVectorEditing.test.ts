@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   commitVectorTransaction,
+  deleteVectorRows,
+  duplicateVectorRows,
   emptyVectorHistory,
   fitPasteMatrixToSelection,
+  insertVectorRows,
   neutralVectorCell,
   newVectorRow,
   normalizePasteMatrix,
@@ -291,6 +294,31 @@ describe("vector fill helpers", () => {
       ["0", "0"],
       ["0", "0"],
     ]);
+  });
+});
+
+describe("vector row block operations", () => {
+  it("inserts multiple neutral rows at the requested position", () => {
+    const rows = [["0", "G"], ["1", "G"]];
+    expect(insertVectorRows(rows, ["input", "ground"], 2, 1, 2)).toEqual([
+      ["0", "G"],
+      ["X", "G"],
+      ["X", "G"],
+      ["1", "G"],
+    ]);
+    expect(rows).toEqual([["0", "G"], ["1", "G"]]);
+  });
+
+  it("duplicates a multi-row block below itself without aliasing row arrays", () => {
+    const rows = [["0"], ["1"], ["L"], ["X"]];
+    const duplicated = duplicateVectorRows(rows, 1, 2);
+    expect(duplicated).toEqual([["0"], ["1"], ["L"], ["1"], ["L"], ["X"]]);
+    expect(duplicated[3]).not.toBe(rows[1]);
+    expect(duplicated[4]).not.toBe(rows[2]);
+  });
+
+  it("deletes a contiguous multi-row block", () => {
+    expect(deleteVectorRows([["0"], ["1"], ["L"], ["X"]], 1, 2)).toEqual([["0"], ["X"]]);
   });
 });
 
