@@ -7,6 +7,7 @@ import {
   newVectorRow,
   normalizePasteMatrix,
   normalizeVectorSelection,
+  parseVectorPasteMatrix,
   produceVectorDocument,
   redoVectorTransaction,
   resizeVectorDocument,
@@ -175,6 +176,33 @@ describe("vector selection helpers", () => {
     expect(vectorSelectionIsFullRows(cols, 3)).toBe(false);
     expect(vectorSelectionIsFullColumns(cols, 4)).toBe(true);
     expect(vectorSelectionIsFullColumns(rows, 4)).toBe(false);
+  });
+});
+
+describe("parseVectorPasteMatrix", () => {
+  it("strips spreadsheet headers and sequential vector numbers", () => {
+    expect(parseVectorPasteMatrix("Vec\tPin1\tPin2\tPin3\n1\t0\t1\tL\n2\tH\tZ\tX", 3)).toEqual([
+      ["0", "1", "L"],
+      ["H", "Z", "X"],
+    ]);
+  });
+
+  it("expands contiguous symbol runs in whitespace-separated rows", () => {
+    expect(parseVectorPasteMatrix("01 LH\nXZ", 4)).toEqual([
+      ["0", "1", "L", "H"],
+      ["X", "Z"],
+    ]);
+  });
+
+  it("preserves empty delimited cells as ignore symbols", () => {
+    expect(parseVectorPasteMatrix("0,,1", 3)).toEqual([["0", "X", "1"]]);
+  });
+
+  it("does not strip leading cells from rows too narrow to be numbered vectors", () => {
+    expect(parseVectorPasteMatrix("1\t0\n2\t1", 4)).toEqual([
+      ["1", "0"],
+      ["2", "1"],
+    ]);
   });
 });
 

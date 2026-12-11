@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { Segment } from "@skeletonlabs/skeleton-svelte";
   import { isConnected } from "../stores/device";
@@ -18,6 +19,7 @@
     neutralVectorCell,
     newVectorRow,
     normalizeVectorSelection,
+    parseVectorPasteMatrix,
     produceVectorDocument,
     redoVectorTransaction,
     resizePinTypes,
@@ -80,6 +82,14 @@
     twoPass: boolean;
   };
 
+  type VectorContextMenuState = {
+    x: number;
+    y: number;
+    row: number;
+    col: number;
+    target: "cell" | "row" | "column";
+  };
+
   let activeRow = $state(0);
   let activeCol = $state(0);
   let selectionAnchorCoord = $state<VectorCellCoord | null>(null);
@@ -88,8 +98,10 @@
   let dragSelecting = $state(false);
   let fillDragging = $state(false);
   let fillPreviewTarget = $state<VectorFillTarget | null>(null);
+  let vectorContextMenu = $state<VectorContextMenuState | null>(null);
   let cellSize = $state(26);
   let gridEl: HTMLDivElement | null = null;
+  let vectorContextMenuEl = $state<HTMLDivElement | null>(null);
   let editorEl: HTMLDivElement | null = null;
   let columnPin = $state(1);
   let columnSymbol = $state("0");
@@ -392,6 +404,11 @@
     const key = e.key;
     const commandKey = e.ctrlKey || e.metaKey;
     const lowerKey = key.toLowerCase();
+    if (key === "ContextMenu" || (e.shiftKey && key === "F10")) {
+      e.preventDefault();
+      openVectorContextMenuFromKeyboard();
+      return;
+    }
     if (handleUndoRedoKeydown(e)) return;
     if (commandKey && lowerKey === "x") {
       e.preventDefault();
@@ -493,6 +510,112 @@
     }
   }
 
+  function closeVectorContextMenu(restoreGridFocus = false) {
+    vectorContextMenu = null;
+    if (restoreGridFocus) gridEl?.focus();
+  }
+
+  function vectorContextMenuItems(): HTMLButtonElement[] {
+    return Array.from(vectorContextMenuEl?.querySelectorAll<HTMLButtonElement>(".vector-context-item:not(:disabled)") ?? []);
+  }
+
+  async function focusVectorContextMenu() {
+    await tick();
+    vectorContextMenuEl?.focus();
+  }
+
+  function moveVectorContextMenuFocus(key: "ArrowDown" | "ArrowUp" | "Home" | "End") {
+    const items = vectorContextMenuItems();
+    if (items.length === 0) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    let next = current;
+    if (key === "Home") next = 0;
+    else if (key === "End") next = items.length - 1;
+    else if (key === "ArrowDown") next = current < 0 ? 0 : (current + 1) % items.length;
+    else next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
+    items[next]?.focus();
+  }
+
+  function onVectorContextMenuKeydown(e: KeyboardEvent) {
+    e.stopPropagation();
+    if (e.key === "Tab") {
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeVectorContextMenu(true);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      moveVectorContextMenuFocus(e.key);
+    }
+  }
+
+  function openVectorContextMenuAt(x: number, y: number, row: number, col: number, target: "cell" | "row" | "column") {
+    if (disabled) return;
+    if (target === "cell") {
+      if (selectionRange && vectorSelectionContains(selectionRange, row, col)) {
+        activeRow = row;
+        activeCol = col;
+      } else {
+        setCellSelection(row, col);
+      }
+    } else if (target === "row") {
+      if (selectionRange && vectorSelectionIsFullRows(selectionRange, pins) && row >= selectionRange.top && row <= selectionRange.bottom) {
+        activeRow = row;
+        activeCol = 0;
+      } else {
+        selectRowAt(row);
+      }
+    } else if (selectionRange && vectorSelectionIsFullColumns(selectionRange, rows.length) && col >= selectionRange.left && col <= selectionRange.right) {
+      activeRow = 0;
+      activeCol = col;
+    } else {
+      selectColumnAt(col);
+    }
+    const width = 230;
+    const height = 296;
+    vectorContextMenu = {
+      x: Math.max(4, Math.min(x, window.innerWidth - width - 8)),
+      y: Math.max(4, Math.min(y, window.innerHeight - height - 8)),
+      row,
+      col,
+      target,
+    };
+    void focusVectorContextMenu();
+  }
+
+  function openVectorContextMenu(e: MouseEvent, row: number, col: number, target: "cell" | "row" | "column") {
+    e.preventDefault();
+    e.stopPropagation();
+    openVectorContextMenuAt(e.clientX, e.clientY, row, col, target);
+  }
+
+  function openVectorContextMenuFromKeyboard() {
+    const cell = gridEl?.querySelector<HTMLButtonElement>(`button[data-vector-row="${activeRow}"][data-vector-col="${activeCol}"]`);
+    const rect = cell?.getBoundingClientRect();
+    openVectorContextMenuAt(
+      rect ? rect.left + 4 : window.innerWidth / 2,
+      rect ? rect.bottom + 2 : window.innerHeight / 2,
+      activeRow,
+      activeCol,
+      "cell",
+    );
+  }
+
+  function runVectorContextAction(action: (menu: VectorContextMenuState) => void | Promise<void>) {
+    const menu = vectorContextMenu;
+    closeVectorContextMenu(true);
+    if (menu) void action(menu);
+  }
+
+  function onDocumentMouseDown(e: MouseEvent) {
+    if (!vectorContextMenu) return;
+    const target = e.target as Node | null;
+    if (target && vectorContextMenuEl?.contains(target)) return;
+    closeVectorContextMenu();
+  }
+
   function cellIsSelected(row: number, col: number): boolean {
     return selectionRange !== null && vectorSelectionContains(selectionRange, row, col);
   }
@@ -545,14 +668,20 @@
     }
   }
 
-  function insertRow() {
-    if (mutateRows("insert row", (next) => {
-      next.splice(activeRow + 1, 0, newVectorRow(pins, pinTypes));
+  function insertRowAt(index: number) {
+    const target = Math.max(0, Math.min(rows.length, index));
+    const label = target <= activeRow ? "insert row above" : "insert row below";
+    if (mutateRows(label, (next) => {
+      next.splice(target, 0, newVectorRow(pins, pinTypes));
       return next;
     })) {
-      activeRow++;
+      activeRow = target;
       collapseSelectionToActive();
     }
+  }
+
+  function insertRow() {
+    insertRowAt(activeRow + 1);
   }
 
   function duplicateRow() {
@@ -622,51 +751,11 @@
     }
   }
 
-  function splitPasteLine(line: string): string[] {
-    const delimiter = line.includes("\t") ? "\t" : line.includes(",") ? "," : null;
-    return delimiter
-      ? line.split(delimiter).map((part) => part.trim())
-      : line.trim().split(/\s+/).filter(Boolean);
-  }
-
-  function expandPasteRow(row: string[]): string[] {
-    const out: string[] = [];
-    for (const part of row) {
-      const token = part.trim();
-      if (!token) {
-        out.push("X");
-      } else if (token.length > 1 && /^[01lhczxgv]+$/i.test(token)) {
-        out.push(...[...token]);
-      } else {
-        out.push(token);
-      }
-    }
-    return out;
-  }
-
   function pasteText(text: string) {
     if (vectorMutationBlocked()) return;
     if (disabled || !text.trim()) return;
-    let matrix = text
-      .replace(/\r/g, "")
-      .split("\n")
-      .filter((line) => line.trim().length > 0)
-      .map(splitPasteLine)
-      .filter((row) => row.length > 0);
+    let matrix = parseVectorPasteMatrix(text, pins);
     if (matrix.length === 0) return;
-
-    const first = matrix[0].map((cell) => cell.toLowerCase());
-    const hasHeader = first[0] === "vec" || first.some((cell) => /^pin\s*\d+$/.test(cell));
-    if (hasHeader) matrix = matrix.slice(1);
-    if (matrix.length === 0) return;
-
-    const sequentialIndexes = matrix.every((row, i) => {
-      const n = parseInt(row[0] ?? "", 10);
-      return Number.isFinite(n) && n === i + 1;
-    });
-    const numberedRows = matrix.every((row) => row.length >= pins + 1) && (hasHeader || sequentialIndexes);
-    if (numberedRows) matrix = matrix.map((row) => row.slice(1));
-    matrix = matrix.map(expandPasteRow);
 
     const targetSelection = selectionRange && !vectorSelectionIsSingleCell(selectionRange) ? selectionRange : null;
     const targetCellCount = targetSelection
@@ -728,6 +817,46 @@
       : "";
   }
 
+  function pasteTextAsNewRows(text: string) {
+    if (vectorMutationBlocked()) return;
+    if (disabled || !text.trim()) return;
+    const matrix = parseVectorPasteMatrix(text, pins);
+    if (matrix.length === 0) return;
+
+    const insertAt = (selectionRange?.bottom ?? activeRow) + 1;
+    let written = 0;
+    let unknown = 0;
+    let typeMismatch = 0;
+    let clipped = false;
+    commitVectorEdit("paste vector data as new rows", (draft) => {
+      const inserted = matrix.map(() => newVectorRow(pins, draft.pinTypes));
+      draft.rows.splice(insertAt, 0, ...inserted);
+      for (let r = 0; r < matrix.length; r++) {
+        for (let c = 0; c < matrix[r].length; c++) {
+          if (c >= pins) { clipped = true; continue; }
+          const token = matrix[r][c];
+          if (!token) continue;
+          let sym = (token[0] ?? "X").toUpperCase();
+          if (!VALID_SYMBOLS.has(sym)) {
+            unknown++;
+            sym = "X";
+          }
+          if (!validLogicSymbolForRole(pinTypes[c], sym)) typeMismatch++;
+          draft.rows[insertAt + r][c] = sym;
+          written++;
+        }
+      }
+    });
+    selectPastedRectangle(insertAt, 0, insertAt + matrix.length - 1, pins - 1);
+    const pasteWarnings: string[] = [];
+    if (unknown) pasteWarnings.push(`${unknown} unknown symbol${unknown === 1 ? "" : "s"} became X`);
+    if (typeMismatch) pasteWarnings.push(`${typeMismatch} conflict${typeMismatch === 1 ? "" : "s"} with pin roles`);
+    if (clipped) pasteWarnings.push("extra columns were clipped");
+    editorMessage = pasteWarnings.length > 0
+      ? `Inserted ${matrix.length} vector row${matrix.length === 1 ? "" : "s"}; ${pasteWarnings.join("; ")}.`
+      : "";
+  }
+
   function onPaste(e: ClipboardEvent) {
     e.preventDefault();
     pasteText(e.clipboardData?.getData("text") ?? "");
@@ -736,6 +865,14 @@
   async function pasteClipboard() {
     try {
       pasteText(await invoke<string>("plugin:clipboard-manager|read_text"));
+    } catch (e) {
+      editorMessage = `Could not read the clipboard: ${e}`;
+    }
+  }
+
+  async function pasteClipboardAsNewRows() {
+    try {
+      pasteTextAsNewRows(await invoke<string>("plugin:clipboard-manager|read_text"));
     } catch (e) {
       editorMessage = `Could not read the clipboard: ${e}`;
     }
@@ -772,6 +909,22 @@
   async function copySelection() {
     if (!selectionRange) return;
     await writeSelectionClipboard(selectionAsTsv(selectionRange));
+  }
+
+  function fillSelectionWithX() {
+    const selection = selectionRange;
+    if (!selection || vectorMutationBlocked()) return;
+    const single = vectorSelectionIsSingleCell(selection);
+    commitVectorEdit(
+      single ? `set vector ${selection.top + 1}, pin ${selection.left + 1} to X` : "fill selected vector cells with X",
+      (draft) => {
+        for (let row = selection.top; row <= selection.bottom; row++) {
+          for (let col = selection.left; col <= selection.right; col++) {
+            draft.rows[row][col] = "X";
+          }
+        }
+      },
+    );
   }
 
   function clearSelectionRange(selection: VectorSelectionRange): boolean {
@@ -973,7 +1126,7 @@
   let dipSvgHeight = $derived(dipRowCount * DIP_ROW_PITCH);
 </script>
 
-<svelte:document onkeydown={onEditorKeydown} onmouseup={endDragSelection} />
+<svelte:document onkeydown={onEditorKeydown} onmouseup={endDragSelection} onmousedown={onDocumentMouseDown} />
 
 <div class="logic-vector-editor" role="group" aria-label="Logic vector editor" bind:this={editorEl}>
   <details class="semantics-note">
@@ -981,7 +1134,7 @@
     <div class="space-y-1">
       <p>Each row applies its input symbols, pulses any C pins, then measures output symbols. There is no reset between rows: sequential logic state persists into the next row.</p>
       <p>The programmer runs the complete sequence twice — once with output pull-ups and once with pull-downs to detect Z — so stateful tests must also pass when the second pass starts from the first pass's end state.</p>
-      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Ctrl+C copies the selected rectangle; Ctrl+X cuts it; Copy table copies everything. Delete clears the selection, preserving power-pin constants. Paste TSV/CSV spreadsheet rows with Ctrl+V; a single copied cell fills the selected rectangle, and exact-size multiples tile. Drag the lower-right fill handle to repeat the selected pattern across the previewed bounding rectangle, including diagonally in both dimensions; the original selection remains unchanged. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
+      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Ctrl+C copies the selected rectangle; Ctrl+X cuts it; Copy table copies everything. Delete clears the selection, preserving power-pin constants. Paste TSV/CSV spreadsheet rows with Ctrl+V; a single copied cell fills the selected rectangle, and exact-size multiples tile. Right-click the grid, or press Shift+F10 or the Menu key, for clipboard, paste, active-row, fill, and selection actions. Paste as new rows below inserts complete rows below the selection aligned to pin 1; missing trailing cells use neutral power-safe symbols. Fill selection with X is literal, unlike Delete. Drag the lower-right fill handle to repeat the selected pattern across the previewed bounding rectangle, including diagonally in both dimensions; the original selection remains unchanged. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
     </div>
   </details>
 
@@ -1130,6 +1283,8 @@
         aria-label={measuredView ? "Measured logic test results, read-only" : "Editable logic test vectors"}
         onkeydown={onGridKeydown}
         onpaste={onPaste}
+        oncontextmenu={(e) => e.preventDefault()}
+        onscroll={() => closeVectorContextMenu()}
       >
         <table class="vector-editor-table" style="--cell-size: {cellSize}px;">
           <thead>
@@ -1141,6 +1296,7 @@
                   class:header-selected={columnHeaderIsSelected(col)}
                   title={`Pin ${col + 1}: ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}; click to select column`}
                   onclick={(e) => { columnPin = col + 1; selectColumnAt(col, e.shiftKey); gridEl?.focus(); }}
+                  oncontextmenu={(e) => openVectorContextMenu(e, 0, col, "column")}
                 >{col + 1}</th>
               {/each}
             </tr>
@@ -1154,12 +1310,15 @@
                   class:header-selected={rowHeaderIsSelected(rowIndex)}
                   title={`Select vector row ${rowIndex + 1}`}
                   onclick={(e) => { selectRowAt(rowIndex, e.shiftKey); gridEl?.focus(); }}
+                  oncontextmenu={(e) => openVectorContextMenu(e, rowIndex, 0, "row")}
                 >{rowIndex + 1}</th>
                 {#each row as cell, colIndex}
                   <td>
                     <button
                       type="button"
                       tabindex="-1"
+                      data-vector-row={rowIndex}
+                      data-vector-col={colIndex}
                       class="vector-cell {symbolClass(rowIndex, colIndex)} {cellSelectionEdgeClasses(rowIndex, colIndex)} {fillPreviewClasses(rowIndex, colIndex)}"
                       class:cell-selected={cellIsSelected(rowIndex, colIndex)}
                       class:cell-active={rowIndex === activeRow && colIndex === activeCol}
@@ -1168,6 +1327,7 @@
                       title={testCellTitle(rowIndex, colIndex)}
                       onmousedown={(e) => onCellMouseDown(e, rowIndex, colIndex)}
                       onmouseenter={() => onCellMouseEnter(rowIndex, colIndex)}
+                      oncontextmenu={(e) => openVectorContextMenu(e, rowIndex, colIndex, "cell")}
                     >
                       {displayCell(rowIndex, colIndex)}
                       {#if selectionRange && rowIndex === selectionRange.bottom && colIndex === selectionRange.right && !vectorMutationLocked}
@@ -1186,6 +1346,55 @@
           </tbody>
         </table>
       </div>
+
+      {#if vectorContextMenu}
+        <div
+          bind:this={vectorContextMenuEl}
+          class="vector-context-menu"
+          style="left: {vectorContextMenu.x}px; top: {vectorContextMenu.y}px;"
+          role="menu"
+          tabindex="-1"
+          aria-label="Vector editing actions"
+          onkeydown={onVectorContextMenuKeydown}
+          oncontextmenu={(e) => e.preventDefault()}
+        >
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked} onclick={() => runVectorContextAction(() => cutSelection())}>
+            <span>Cut</span><span class="vector-context-shortcut">Ctrl+X</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={disabled} onclick={() => runVectorContextAction(() => copySelection())}>
+            <span>Copy</span><span class="vector-context-shortcut">Ctrl+C</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked} onclick={() => runVectorContextAction(() => pasteClipboard())}>
+            <span>Paste overwrite</span><span class="vector-context-shortcut">Ctrl+V</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => pasteClipboardAsNewRows())}>
+            <span>Paste as new rows below</span>
+          </button>
+          <div class="vector-context-separator" role="separator"></div>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => insertRowAt(activeRow))}>
+            <span>Insert row above</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => insertRowAt(activeRow + 1))}>
+            <span>Insert row below</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => duplicateRow())}>
+            <span>Duplicate active row</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column" || rows.length <= 1} onclick={() => runVectorContextAction(() => deleteRow())}>
+            <span>Delete active row</span>
+          </button>
+          <div class="vector-context-separator" role="separator"></div>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked} onclick={() => runVectorContextAction(() => fillSelectionWithX())}>
+            <span>Fill selection with X</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorContextMenu.target === "column"} onclick={() => runVectorContextAction((menu) => selectRowAt(menu.row))}>
+            <span>Select row</span><span class="vector-context-shortcut">Shift+Space</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorContextMenu.target === "row"} onclick={() => runVectorContextAction((menu) => selectColumnAt(menu.col))}>
+            <span>Select column</span><span class="vector-context-shortcut">Ctrl+Space</span>
+          </button>
+        </div>
+      {/if}
 
       <div class="test-row">
         <button
@@ -1526,6 +1735,55 @@
     border: 1px solid var(--bg-color, #fff);
     cursor: crosshair;
     z-index: 3;
+  }
+  .vector-context-menu {
+    position: fixed;
+    z-index: 100;
+    width: 230px;
+    box-sizing: border-box;
+    padding: 4px;
+    border: 1px solid var(--modal-border-color);
+    border-radius: 6px;
+    background: var(--bg-color);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    outline: none;
+  }
+  .vector-context-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 5px 7px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 11px;
+    line-height: 1.3;
+    text-align: left;
+    cursor: pointer;
+  }
+  .vector-context-item:hover:not(:disabled),
+  .vector-context-item:focus-visible:not(:disabled) {
+    background: rgba(59, 130, 246, 0.16);
+  }
+  .vector-context-item:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .vector-context-shortcut {
+    flex: none;
+    margin-left: auto;
+    opacity: 0.55;
+    font-size: 10px;
+  }
+  .vector-context-separator {
+    height: 1px;
+    margin: 4px 5px;
+    background: var(--modal-border-color);
   }
   .cell-active {
     outline: 2px solid var(--color-primary-500, #3b82f6);

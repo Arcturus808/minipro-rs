@@ -241,6 +241,21 @@ copies before clearing; because strict power pins have no blank state, clearing
 uses role-safe neutral symbols (`G`/`V` for power, `X` elsewhere). If the
 clipboard write fails, cut must not clear anything.
 
+The vector context menu provides the explicit structural clipboard actions.
+It opens from data cells and row/column headers (or Shift+F10/the keyboard
+Menu key at the active cell), preserving an existing rectangle when the click
+is inside it and otherwise preselecting the clicked target. Paste overwrite
+uses the normal range-aware paste path. Paste as new rows below inserts the
+parsed matrix below the selected rectangle, aligned to pin 1; inserted rows
+are complete neutral rows before matrix cells are written, so narrow data
+leaves strict power pins at `G`/`V` and other trailing cells at `X`, while
+excess columns clip with a warning. Row insert/duplicate/delete actions are
+currently active-row operations even for multi-row selections. Fill
+selection with X is literal rather than role-safe, so it can intentionally
+produce visibly invalid strict-power cells. Keyboard menu navigation keeps
+focus inside the menu, and Escape stops at the menu rather than closing the
+surrounding custom-entry modal.
+
 The lower-right fill handle expands the selected rectangle to the bounding
 rectangle formed with the drag endpoint. Unlike spreadsheet autofill, diagonal
 drags are not constrained to one axis: vector fill only repeats discrete

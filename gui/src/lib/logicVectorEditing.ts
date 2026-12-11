@@ -110,6 +110,51 @@ export function fitPasteMatrixToSelection(matrix: string[][], rowCount: number, 
   );
 }
 
+function splitVectorPasteLine(line: string): string[] {
+  const delimiter = line.includes("\t") ? "\t" : line.includes(",") ? "," : null;
+  return delimiter
+    ? line.split(delimiter).map((part) => part.trim())
+    : line.trim().split(/\s+/).filter(Boolean);
+}
+
+function expandVectorPasteRow(row: string[]): string[] {
+  const out: string[] = [];
+  for (const part of row) {
+    const token = part.trim();
+    if (!token) {
+      out.push("X");
+    } else if (token.length > 1 && /^[01lhczxgv]+$/i.test(token)) {
+      out.push(...[...token]);
+    } else {
+      out.push(token);
+    }
+  }
+  return out;
+}
+
+export function parseVectorPasteMatrix(text: string, pins: number): string[][] {
+  let matrix = text
+    .replace(/\r/g, "")
+    .split("\n")
+    .filter((line) => line.trim().length > 0)
+    .map(splitVectorPasteLine)
+    .filter((row) => row.length > 0);
+  if (matrix.length === 0) return [];
+
+  const first = matrix[0].map((cell) => cell.toLowerCase());
+  const hasHeader = first[0] === "vec" || first.some((cell) => /^pin\s*\d+$/.test(cell));
+  if (hasHeader) matrix = matrix.slice(1);
+  if (matrix.length === 0) return [];
+
+  const sequentialIndexes = matrix.every((row, i) => {
+    const n = parseInt(row[0] ?? "", 10);
+    return Number.isFinite(n) && n === i + 1;
+  });
+  const numberedRows = matrix.every((row) => row.length >= pins + 1) && (hasHeader || sequentialIndexes);
+  if (numberedRows) matrix = matrix.map((row) => row.slice(1));
+  return matrix.map(expandVectorPasteRow);
+}
+
 export type VectorFillTarget = VectorSelectionRange;
 
 export function vectorFillTarget(

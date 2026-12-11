@@ -386,6 +386,25 @@ Vector editor invariants:
   anchored paste, including full-row pin-one alignment and automatic downward
   row expansion. Paste leaves the affected rectangle selected; clear/cut leave
   the source rectangle selected. Each is one undo transaction.
+- The vector context menu uses one compact action set for data cells and
+  row/column headers. Right-clicking inside the current rectangle preserves
+  that rectangle while moving the active cursor to the clicked cell;
+  right-clicking outside it selects the clicked cell, row, or column first.
+  Column-header menus disable row-structural actions because they have no
+  meaningful row context. The menu can also be opened with Shift+F10 or the
+  keyboard Menu key; it starts with focus on the menu container rather than a
+  destructive item, Arrow/Home/End navigates enabled actions, Enter/Space
+  activates, and menu key events stop propagation so Escape closes only the
+  menu rather than the parent custom-entry modal. Paste overwrite delegates
+  to the same range-aware paste path as Ctrl+V. Paste as new rows below
+  parses the same clipboard formats, inserts complete rows below the selected
+  rectangle aligned to pin 1, seeds missing cells with role-safe neutral
+  symbols, clips excess columns with a warning, selects the inserted block,
+  and commits as one undo transaction. In this implementation insert,
+  duplicate, and delete row menu actions are explicitly active-row operations
+  even when the selection spans multiple rows. Fill selection with X is
+  deliberately literal and permissive, unlike role-safe Delete/Backspace
+  clearing; strict power cells can therefore become visibly invalid `X`.
 - The lower-right fill handle deliberately does not use the spreadsheet
   one-axis diagonal constraint. Vector fills only repeat discrete symbols —
   they never extrapolate numeric series or formulas — so the drag target is
