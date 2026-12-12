@@ -344,6 +344,17 @@ The modal itself fills the padded backdrop up to `max-width: 1120px` and
 `max-height: 820px` rather than using viewport percentages that ignore the
 backdrop padding.
 
+Unsaved-change handling belongs in this component rather than the vector
+editor because the destructive context switches are modal-level actions. It
+compares canonical snapshots of persistable form state, not undo history:
+successful saves and entry loads establish clean baselines, exact reverts are
+clean, and ephemeral view/editor-only state is excluded. Every close path
+must call the shared guarded close helper; do not reintroduce direct
+`onClose()` bindings. Sidebar entry switches and new-entry creation use the
+same guard, while logic donor replacement is guarded against a separate
+voltage/pin-count/vector-matrix baseline so ordinary donor-search typing is
+not itself treated as vector replacement.
+
 Sidebar grouping must key logical entries by database kind + name. Memory
 and logic overlays are independent namespaces: the same name may legitimately
 exist in both, and merging those rows would make one kind uneditable. Export

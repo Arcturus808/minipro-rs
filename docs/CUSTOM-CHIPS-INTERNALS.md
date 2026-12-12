@@ -200,6 +200,24 @@ duplicable. Duplication intentionally goes through scratch create with the
 loaded rows rather than inventing provenance — an exact copy of a custom
 entry is not a clone of its original donor.
 
+Unsaved-change protection is snapshot-based rather than undo-depth-based.
+The editor serializes the persistable memory or logic form state into a
+canonical JSON snapshot (logic rows through the same spaced uppercase wire
+shape used for saves), stores that snapshot when an entry/blank form is
+loaded and after each successful save, and compares the current snapshot on
+close. Exact manual reverts and undoing every vector edit therefore make the
+form clean again, while view-only state — selection, zoom, measured results,
+Expected/Measured mode, and editor-only pin roles — never contributes. All
+modal close paths (backdrop, header close, footer Close, Escape) funnel
+through the same confirmation path; switching sidebar entries and starting a
+new entry use it too. Logic donor replacement has a separate voltage/pins/
+vector-matrix baseline so donor-search typing itself does not trigger a
+replacement warning, while genuine edits lost by loading donor vectors do.
+Selecting a memory entry resets the hidden logic form; otherwise supposedly
+discarded logic edits could survive invisibly and reappear later. The current
+prompt is the existing native Yes/No confirmation: Yes continues the
+destructive action, No leaves the editor unchanged.
+
 Pin roles in the vector editor (input/output/clock/GND/VCC/mixed/ignore)
 are editing affordances only and are deliberately NOT persisted in XML —
 the vector symbols themselves carry directions row-by-row, and vendor data

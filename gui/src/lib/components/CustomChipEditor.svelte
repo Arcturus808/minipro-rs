@@ -117,6 +117,9 @@
   let importPath = $state("");
   let importSelection = $state<Set<string>>(new Set());
   let importing = $state(false);
+  let formBaselineSnapshot = $state<string | null>(null);
+  let logicVectorBaselineSnapshot = $state<string | null>(null);
+  let discardPromptOpen = $state(false);
 
   let logicalEntries = $derived.by(() => {
     const map = new Map<string, LogicalEntry>();
@@ -179,6 +182,56 @@
   );
   let logicHistoryKey = $derived(`${logicHistoryBase}:${logicHistoryEpoch}`);
 
+  function canonicalSections(list: string[]): string[] {
+    return [...list].sort((a, b) => CUSTOM_SECTIONS.indexOf(a as any) - CUSTOM_SECTIONS.indexOf(b as any));
+  }
+
+  function logicVectorSnapshot(): string {
+    return JSON.stringify({
+      voltage: logicVoltage.trim() || "5V",
+      pins: logicPins ?? 0,
+      vectors: vectorRowsToWire(logicRows),
+    });
+  }
+
+  function formSnapshot(): string {
+    const shared = {
+      mode,
+      entryKind,
+      donor: mode === "clone" ? donor?.name ?? donorQuery.trim() : "",
+      name: name.trim(),
+      group: group.trim(),
+      note: note.trim(),
+    };
+    if (entryKind === "logic") {
+      return JSON.stringify({
+        ...shared,
+        voltage: logicVoltage.trim() || "5V",
+        pins: logicPins ?? 0,
+        vectors: vectorRowsToWire(logicRows),
+      });
+    }
+    return JSON.stringify({
+      ...shared,
+      chipId: chipId.trim(),
+      sections: canonicalSections(sections),
+      overrides: PARAMS
+        .map(([key]) => [key, (overrides[key] ?? "").trim()])
+        .filter(([, value]) => value.length > 0),
+    });
+  }
+
+  function markFormClean() {
+    formBaselineSnapshot = formSnapshot();
+  }
+
+  function markLogicVectorClean() {
+    logicVectorBaselineSnapshot = logicVectorSnapshot();
+  }
+
+  let formDirty = $derived(formBaselineSnapshot !== null && formSnapshot() !== formBaselineSnapshot);
+  let logicVectorDirty = $derived(logicVectorBaselineSnapshot !== null && logicVectorSnapshot() !== logicVectorBaselineSnapshot);
+
   function blankLogicRows(pinCount = logicPins, count = 4): string[][] {
     return Array.from({ length: count }, () => Array.from({ length: pinCount }, () => "X"));
   }
@@ -189,6 +242,7 @@
     logicRows = blankLogicRows(pinCount);
     logicPinTypes = Array.from({ length: pinCount }, () => "mixed");
     logicHistoryEpoch++;
+    markLogicVectorClean();
   }
 
   function setEntryKind(kind: "memory" | "logic") {
@@ -220,6 +274,47 @@
     errors = [];
     warnings = [];
     status = "";
+    markFormClean();
+  }
+
+  async function confirmDiscardChanges(action: string): Promise<boolean> {
+    if (!formDirty) return true;
+    if (discardPromptOpen) return false;
+    discardPromptOpen = true;
+    try {
+      return await confirmDialog(
+        "Unsaved changes",
+        `This custom entry has unsaved changes. ${action} will discard them. Continue?`,
+      );
+    } finally {
+      discardPromptOpen = false;
+    }
+  }
+
+  async function confirmLogicVectorReplacement(): Promise<boolean> {
+    if (!logicVectorDirty) return true;
+    if (discardPromptOpen) return false;
+    discardPromptOpen = true;
+    try {
+      return await confirmDialog(
+        "Replace vector edits?",
+        "Choosing a logic donor replaces the current vector table and its voltage/pin-count settings. Unsaved vector edits will be discarded. Continue?",
+      );
+    } finally {
+      discardPromptOpen = false;
+    }
+  }
+
+  async function requestClose() {
+    if (await confirmDiscardChanges("Closing this editor")) onClose();
+  }
+
+  async function requestResetClone(query = "") {
+    if (await confirmDiscardChanges("Starting a new entry")) resetClone(query);
+  }
+
+  async function requestSelectLogical(entry: LogicalEntry) {
+    if (await confirmDiscardChanges("Switching entries")) selectLogical(entry);
   }
 
   async function loadEntries() {
@@ -255,6 +350,7 @@
   }
 
   async function chooseDonor(d: CustomDonor) {
+    if (donorIsLogic(d) && !(await confirmLogicVectorReplacement())) return;
     donor = d;
     donorQuery = d.name;
     if (!group.trim()) group = d.manufacturer;
@@ -277,6 +373,7 @@
       if (logicRows.length === 0) logicRows = blankLogicRows(details.pins);
       logicPinTypes = inferLogicPinTypes(logicRows, details.pins);
       logicHistoryEpoch++;
+      markLogicVectorClean();
     } catch (e) {
       errors = [String(e)];
     } finally {
@@ -326,13 +423,16 @@
       if (logicRows.length === 0) logicRows = blankLogicRows(logicPins);
       logicPinTypes = inferLogicPinTypes(logicRows, logicPins);
       logicHistoryEpoch++;
+      markLogicVectorClean();
     } else {
       sections = entry.sections.filter((s) => CUSTOM_SECTIONS.includes(s as any));
       overrides = overridesFromSpans(entry.rows);
+      resetLogicForm();
     }
     errors = [];
     warnings = [];
     status = "";
+    markFormClean();
     if (entry.donor) void rankDonors();
   }
 
@@ -446,6 +546,8 @@
         status = `Saved '${input.group} :: ${input.name}' (${result.entries.length} logic entr${result.entries.length === 1 ? "y" : "ies"} written).`;
         await deselectDevice();
         await loadEntries();
+        markFormClean();
+        markLogicVectorClean();
         return;
       }
       const input = formInput();
@@ -460,6 +562,7 @@
         mode = "update";
         originalName = result.entries[0].name;
       }
+      markFormClean();
     } catch (e) {
       errors = [String(e)];
     } finally {
@@ -638,7 +741,7 @@
         e.preventDefault();
         if (showHelp) showHelp = false;
         else if (importPreview) cancelImport();
-        else onClose();
+        else void requestClose();
       }
     };
     document.addEventListener("keydown", handler);
@@ -675,15 +778,17 @@
         if (existing) selectLogical(existing);
       }
       await rankDonors();
+      markFormClean();
     } catch (e) {
       errors = [String(e)];
     } finally {
+      if (formBaselineSnapshot === null) markFormClean();
       loading = false;
     }
   });
 </script>
 
-<div class="custom-modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+<div class="custom-modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) void requestClose(); }}>
   <div class="custom-modal" role="dialog" aria-modal="true" aria-label="Custom device entry editor">
     <div class="flex items-center justify-between px-4 py-3 border-b border-surface-200-800">
       <div>
@@ -692,7 +797,7 @@
       </div>
       <div class="flex items-center gap-2">
         <button class="btn preset-tonal text-xs px-2 py-1" onclick={() => showHelp = true} title="Custom device entry help">?</button>
-        <button class="text-lg opacity-60 hover:opacity-100 px-2" onclick={onClose} title="Close">✕</button>
+        <button class="text-lg opacity-60 hover:opacity-100 px-2" onclick={() => void requestClose()} title="Close">✕</button>
       </div>
     </div>
 
@@ -701,7 +806,7 @@
     {:else}
       <div class="editor-body">
         <aside class="entry-list">
-          <button class="btn preset-tonal text-xs w-full py-2" onclick={() => resetClone(initialName)}>+ New custom entry</button>
+          <button class="btn preset-tonal text-xs w-full py-2" onclick={() => void requestResetClone(initialName)}>+ New custom entry</button>
           <div class="flex gap-2 mt-2">
             <button class="btn preset-tonal text-xs flex-1 py-1" disabled={exporting} onclick={startImport} title="Import entries shared by another user">Import…</button>
             <button class="btn preset-tonal text-xs flex-1 py-1" disabled={exporting || exportSelection.size === 0} onclick={exportSelected} title={exportSelection.size === 0 ? "Tick entries below to export them" : "Export ticked entries as a shareable file"}>
@@ -724,7 +829,7 @@
                 />
                 <button
                   class="entry-row {mode === 'update' && originalName === entry.name && (entryKind === 'logic') === logicalEntryIsLogic(entry) ? 'entry-row-active' : ''}"
-                  onclick={() => selectLogical(entry)}
+                  onclick={() => void requestSelectLogical(entry)}
                   title="Edit entry"
                 >
                   <span class="font-mono text-xs font-semibold truncate">{entry.name}</span>
@@ -1002,7 +1107,7 @@
                   Delete entry
                 </button>
               {/if}
-              <button class="btn preset-tonal text-sm px-3 py-2 ml-auto" onclick={onClose}>Close</button>
+              <button class="btn preset-tonal text-sm px-3 py-2 ml-auto" onclick={() => void requestClose()}>Close</button>
             {/if}
             </div>
           </div>
@@ -1021,6 +1126,7 @@
             <p>Custom device entries are personal database records. <strong>Memory devices</strong> describe variants that reuse the programming method and pinout of a supported device; they cannot make the programmer support a different chip family. <strong>Logic entries</strong> are test-vector tables for logic ICs and can be created from scratch or copied from a pin-compatible donor.</p>
             <p><strong>Choose memory donors carefully.</strong> Suggestions are ordered by name, memory family, capacity, and package similarity — not by compatibility confidence. Package, pin count, memory class, and capacity should match. Programming settings, pin routing, package flags, and unknown attributes copy unchanged. Start with the expected chip ID zero, perform a careful program/read test, then record the real ID.</p>
             <p><strong>Logic entries are the vectors.</strong> Cloning is useful for second-source parts and for relaxing implementation-specific outputs with X. Vector rows execute in order without a reset between rows, and the full sequence runs twice for output pull-up/pull-down measurement. Keyboard edits, paste, row/column operations, and pin-role changes can be undone with Ctrl+Z and redone with Ctrl+Y or Ctrl+Shift+Z. Use the in-editor test button to iterate before saving. After a test, mismatches are marked directly in the vector table: Expected remains the editing view, while Measured is a read-only inspection view showing measured low, high, high-impedance (Z), or indeterminate (!) output states. Copied results follow the active view; a trailing `-` marks a mismatch.</p>
+            <p><strong>Unsaved changes are protected.</strong> Closing the editor, switching entries, starting a new entry, or replacing edited vectors with a donor asks before discarding persistable changes. Pin-role choices are validation aids rather than saved XML data; vector symbols themselves are what the entry stores.</p>
             <p><strong>Using an existing name creates an override.</strong> If a custom entry uses the same name or alias as a built-in device, the custom version takes precedence; the built-in device remains unchanged underneath.</p>
             <p>Your entries live in personal overlay files — custom-infoic.xml for memory devices, custom-logicic.xml for logic vectors — in the per-user data directory. Exact paths are shown at the bottom of the entries list. They merge over whichever built-in database is active, so database updates never overwrite them. Writes are atomic; malformed hand-edits are backed up before modification.</p>
             <p><strong>Sharing entries.</strong> Tick entries in the list and use Export to write shareable overlay files. Import validates before writing: collisions with existing custom entries are refused, while built-in overrides and references to unknown source devices are flagged for confirmation.</p>
