@@ -218,6 +218,19 @@ discarded logic edits could survive invisibly and reappear later. The current
 prompt is the existing native Yes/No confirmation: Yes continues the
 destructive action, No leaves the editor unchanged.
 
+Vector-table focus mode is coordinated modal/editor layout state rather than
+a separate nested editor. `CustomChipEditor.svelte` owns the boolean for the
+current entry-editing context and binds it into `LogicVectorEditor.svelte`; the
+vector toolbar toggle flips that binding. While active the parent hides the
+entry sidebar plus donor/metadata controls, the vector editor hides its
+pin-definition panel, `.editor-main` stops being an independent scroller,
+and the vector panel/grid flex to the remaining modal height. The component
+instance is intentionally preserved so rows, pin roles, undo history,
+selection, zoom, hardware results, and Expected/Measured state survive
+layout toggles. Focus state is ephemeral view state: it does not participate
+in dirty snapshots, resets when the entry context/kind changes, and Escape
+first leaves focus mode before the normal guarded-close path runs.
+
 Pin roles in the vector editor (input/output/clock/GND/VCC/mixed/ignore)
 are editing affordances only and are deliberately NOT persisted in XML —
 the vector symbols themselves carry directions row-by-row, and vendor data

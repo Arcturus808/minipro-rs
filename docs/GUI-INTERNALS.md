@@ -344,6 +344,18 @@ The modal itself fills the padded backdrop up to `max-width: 1120px` and
 `max-height: 820px` rather than using viewport percentages that ignore the
 backdrop padding.
 
+Vector-table focus mode is a coordinated parent/child layout state. The
+parent binds `vectorTableExpanded` into `LogicVectorEditor.svelte`; when the
+vector toolbar toggle sets it, the parent hides the entry sidebar and all
+metadata/donor controls while the vector editor hides its pin-definition
+panel. `.editor-main` switches to a non-scrolling flex column and the vector
+grid becomes the primary vertical/horizontal scroller. Do not implement this
+as a separate modal or recreate the vector editor: preserving the component
+instance is what keeps rows, undo history, selection, active cell, zoom,
+hardware results, and Expected/Measured state intact. Focus mode is ephemeral
+view state, not dirty state; entry-kind/context changes reset it, and Escape
+collapses it before invoking the modal's guarded close flow.
+
 Unsaved-change handling belongs in this component rather than the vector
 editor because the destructive context switches are modal-level actions. It
 compares canonical snapshots of persistable form state, not undo history:
@@ -367,6 +379,13 @@ Vector editor invariants:
 - Pin roles are editing guidance only, never persisted. Infer them from
   vector symbols when loading donor/custom rows, but keep `mixed` as the
   legitimate vendor-shaped input+output column escape hatch.
+- The vector table intentionally uses `width: max-content`. Skeleton's global
+  table styles force ordinary tables to `width: 100%`; relying on
+  `min-width: max-content` alone allowed WebView2 to compress columns in the
+  constrained normal layout instead of producing the grid's horizontal
+  scrollbar. Pin headers stick vertically (`top: 0`), vector-number row
+  headers stick horizontally (`left: 0`), and the top-left `Vec` corner must
+  have both offsets so it remains stationary in either scroll direction.
 - Rows are `string[][]` in the editor and convert only at the invoke
   boundary (`vectorRowsToWire` / `parseVectorRow`). Pasting accepts TSV,
   CSV, whitespace rows, contiguous symbol runs, and the editor's own copied

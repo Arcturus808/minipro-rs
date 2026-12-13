@@ -120,6 +120,7 @@
   let formBaselineSnapshot = $state<string | null>(null);
   let logicVectorBaselineSnapshot = $state<string | null>(null);
   let discardPromptOpen = $state(false);
+  let vectorTableExpanded = $state(false);
 
   let logicalEntries = $derived.by(() => {
     const map = new Map<string, LogicalEntry>();
@@ -181,6 +182,7 @@
         : "blank-logic-entry",
   );
   let logicHistoryKey = $derived(`${logicHistoryBase}:${logicHistoryEpoch}`);
+  let vectorFocusActive = $derived(vectorTableExpanded && entryKind === "logic" && !importPreview);
 
   function canonicalSections(list: string[]): string[] {
     return [...list].sort((a, b) => CUSTOM_SECTIONS.indexOf(a as any) - CUSTOM_SECTIONS.indexOf(b as any));
@@ -248,6 +250,7 @@
   function setEntryKind(kind: "memory" | "logic") {
     if (mode === "update" || entryKind === kind) return;
     entryKind = kind;
+    vectorTableExpanded = false;
     donor = null;
     errors = [];
     warnings = [];
@@ -262,6 +265,7 @@
     mode = "clone";
     originalName = "";
     donor = null;
+    vectorTableExpanded = false;
     entryKind = "memory";
     resetLogicForm();
     donorQuery = query;
@@ -405,6 +409,7 @@
 
   function selectLogical(entry: LogicalEntry) {
     mode = "update";
+    vectorTableExpanded = false;
     originalName = entry.name;
     name = entry.name;
     group = entry.group;
@@ -741,6 +746,7 @@
         e.preventDefault();
         if (showHelp) showHelp = false;
         else if (importPreview) cancelImport();
+        else if (vectorFocusActive) vectorTableExpanded = false;
         else void requestClose();
       }
     };
@@ -804,7 +810,8 @@
     {#if loading}
       <div class="p-8 text-sm opacity-60">Loading custom entries…</div>
     {:else}
-      <div class="editor-body">
+      <div class="editor-body" class:vector-focus={vectorFocusActive}>
+        {#if !vectorFocusActive}
         <aside class="entry-list">
           <button class="btn preset-tonal text-xs w-full py-2" onclick={() => void requestResetClone(initialName)}>+ New custom entry</button>
           <div class="flex gap-2 mt-2">
@@ -857,9 +864,10 @@
             </div>
           {/if}
         </aside>
+        {/if}
 
         <div class="editor-right">
-          <main class="editor-main">
+          <main class="editor-main" class:vector-focus-main={vectorFocusActive}>
           {#if importPreview}
             <div class="text-sm font-semibold">Import preview ({importPreview.database}) — {importPath.split(/[\\/]/).pop()}</div>
             <p class="text-[13px] opacity-75 mt-1 leading-relaxed">
@@ -894,6 +902,7 @@
             {/if}
 
           {:else}
+          {#if !vectorFocusActive}
           {#if fileWarnings.length > 0}
             <div class="notice caution">{#each fileWarnings as w}<div>{w}</div>{/each}</div>
           {/if}
@@ -1039,12 +1048,13 @@
               Logic donor selected: {logicPins} pins at {logicVoltage}, {logicRows.length} vector row{logicRows.length === 1 ? "" : "s"} loaded for editing. Change any output cells to X to relax implementation-specific measurements.
             </div>
           {/if}
+          {/if}
 
           {#if entryKind === 'logic'}
             {#if logicDonorLoading}
               <div class="notice info">Loading donor vectors…</div>
             {/if}
-            <LogicVectorEditor bind:rows={logicRows} bind:pinTypes={logicPinTypes} pins={logicPins} voltage={logicVoltage} disabled={saving} historyKey={logicHistoryKey} />
+            <LogicVectorEditor bind:rows={logicRows} bind:pinTypes={logicPinTypes} bind:expanded={vectorTableExpanded} pins={logicPins} voltage={logicVoltage} disabled={saving} historyKey={logicHistoryKey} />
           {:else}
           <div class="mt-3 border border-surface-200-800 rounded">
             <button class="w-full text-left px-3 py-2 text-xs font-semibold" onclick={() => showAdvanced = !showAdvanced}>
@@ -1126,6 +1136,7 @@
             <p>Custom device entries are personal database records. <strong>Memory devices</strong> describe variants that reuse the programming method and pinout of a supported device; they cannot make the programmer support a different chip family. <strong>Logic entries</strong> are test-vector tables for logic ICs and can be created from scratch or copied from a pin-compatible donor.</p>
             <p><strong>Choose memory donors carefully.</strong> Suggestions are ordered by name, memory family, capacity, and package similarity — not by compatibility confidence. Package, pin count, memory class, and capacity should match. Programming settings, pin routing, package flags, and unknown attributes copy unchanged. Start with the expected chip ID zero, perform a careful program/read test, then record the real ID.</p>
             <p><strong>Logic entries are the vectors.</strong> Cloning is useful for second-source parts and for relaxing implementation-specific outputs with X. Vector rows execute in order without a reset between rows, and the full sequence runs twice for output pull-up/pull-down measurement. Keyboard edits, paste, row/column operations, and pin-role changes can be undone with Ctrl+Z and redone with Ctrl+Y or Ctrl+Shift+Z. Use the in-editor test button to iterate before saving. After a test, mismatches are marked directly in the vector table: Expected remains the editing view, while Measured is a read-only inspection view showing measured low, high, high-impedance (Z), or indeterminate (!) output states. Copied results follow the active view; a trailing `-` marks a mismatch.</p>
+            <p><strong>Vector-table focus mode.</strong> The diagonal-arrow button at the end of the vector toolbar hides entry navigation, metadata fields, and pin definitions so the table can use the available modal width and height. Vector editing, validation, clipboard, undo/redo, and hardware-test controls remain visible; selection, zoom, undo history, and test results are preserved. Use the button or Escape to return to the normal layout — Escape leaves focus mode before it closes the editor.</p>
             <p><strong>Unsaved changes are protected.</strong> Closing the editor, switching entries, starting a new entry, or replacing edited vectors with a donor asks before discarding persistable changes. Pin-role choices are validation aids rather than saved XML data; vector symbols themselves are what the entry stores.</p>
             <p><strong>Using an existing name creates an override.</strong> If a custom entry uses the same name or alias as a built-in device, the custom version takes precedence; the built-in device remains unchanged underneath.</p>
             <p>Your entries live in personal overlay files — custom-infoic.xml for memory devices, custom-logicic.xml for logic vectors — in the per-user data directory. Exact paths are shown at the bottom of the entries list. They merge over whichever built-in database is active, so database updates never overwrite them. Writes are atomic; malformed hand-edits are backed up before modification.</p>
@@ -1168,6 +1179,10 @@
     flex: 1;
     display: grid;
     grid-template-columns: 220px minmax(0, 1fr);
+  }
+  .editor-body.vector-focus {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
   .entry-list {
     min-height: 0;
@@ -1240,6 +1255,12 @@
     min-height: 0;
     overflow-y: auto;
     padding: 14px;
+  }
+  .editor-main.vector-focus-main {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: 10px;
   }
   .editor-footer {
     flex: none;

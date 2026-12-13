@@ -53,6 +53,7 @@
     voltage,
     disabled = false,
     historyKey = "",
+    expanded = $bindable(false),
   }: {
     rows: string[][];
     pinTypes: string[];
@@ -60,6 +61,7 @@
     voltage: string;
     disabled?: boolean;
     historyKey?: string;
+    expanded?: boolean;
   } = $props();
 
   const VALID_SYMBOLS = new Set(["0", "1", "L", "H", "C", "Z", "X", "G", "V"]);
@@ -1167,7 +1169,7 @@
 
 <svelte:document onkeydown={onEditorKeydown} onmouseup={endDragSelection} onmousedown={onDocumentMouseDown} />
 
-<div class="logic-vector-editor" role="group" aria-label="Logic vector editor" bind:this={editorEl}>
+<div class="logic-vector-editor" class:vector-expanded={expanded} role="group" aria-label="Logic vector editor" bind:this={editorEl}>
   <details class="semantics-note">
     <summary>How logic vectors execute</summary>
     <div class="space-y-1">
@@ -1280,14 +1282,39 @@
         <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Move active vector row down" disabled={vectorMutationLocked || activeRow >= rows.length - 1} onclick={() => moveRow(1)}>Row ↓</button>
         <span class="toolbar-separator"></span>
         <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Paste vector data from the clipboard" disabled={vectorMutationLocked} onclick={pasteClipboard}>Paste</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1 flex items-center justify-center gap-1 copy-tsv-button" title="Copy the entire vector table in spreadsheet-compatible format" disabled={disabled} onclick={copyRows}>
-          {#if rowsCopied}
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
-            Copied
-          {:else}
-            Copy table
-          {/if}
-        </button>
+        <div class="toolbar-end-group">
+          <button type="button" class="btn preset-tonal text-xs px-2 py-1 flex items-center justify-center gap-1 copy-tsv-button" title="Copy the entire vector table in spreadsheet-compatible format" disabled={disabled} onclick={copyRows}>
+            {#if rowsCopied}
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+              Copied
+            {:else}
+              Copy table
+            {/if}
+          </button>
+          <span class="toolbar-separator"></span>
+          <button
+            type="button"
+            class="btn preset-tonal text-xs py-1 history-button"
+            aria-pressed={expanded}
+            aria-label={expanded ? "Restore normal vector table layout" : "Expand vector table workspace"}
+            title={expanded ? "Restore normal vector table layout" : "Expand vector table workspace"}
+            onclick={() => expanded = !expanded}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+              {#if expanded}
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 14h6v6" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M20 10h-6V4" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="m14 10 7-7" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="m10 14-7 7" />
+              {:else}
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 3h6v6" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 21H3v-6" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="m21 3-7 7" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="m3 21 7-7" />
+              {/if}
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="column-operation">
@@ -1518,6 +1545,10 @@
     gap: 8px;
     min-width: 0;
   }
+  .logic-vector-editor.vector-expanded {
+    flex: 1;
+    min-height: 0;
+  }
   .semantics-note {
     border: 1px solid var(--caution-border);
     background: var(--caution-bg);
@@ -1537,6 +1568,21 @@
     grid-template-columns: 305px minmax(0, 1fr);
     gap: 10px;
     min-width: 0;
+  }
+  .vector-expanded .logic-editor-columns {
+    flex: 1;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .vector-expanded .pin-definition-panel {
+    display: none;
+  }
+  .vector-expanded .vector-table-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
   }
   .pin-definition-panel, .vector-table-panel {
     min-width: 0;
@@ -1612,6 +1658,19 @@
     gap: 5px;
     margin-bottom: 6px;
   }
+  .vector-toolbar {
+    gap: 4px;
+  }
+  .vector-toolbar .btn:not(.history-button) {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+  .toolbar-end-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
   .toolbar-separator {
     width: 1px;
     height: 18px;
@@ -1666,10 +1725,16 @@
     border-radius: 5px;
     outline: none;
   }
+  .vector-expanded .vector-grid-scroll {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+  }
   .vector-grid-scroll:focus {
     border-color: var(--color-primary-500, #3b82f6);
   }
   .vector-editor-table {
+    width: max-content;
     border-collapse: separate;
     border-spacing: 0;
     font-family: "Hack", "Consolas", monospace;
@@ -1698,6 +1763,7 @@
     border-right: 1px solid var(--modal-border-color);
   }
   thead .vector-row-header {
+    top: 0;
     z-index: 4;
   }
   tbody .vector-row-header {
