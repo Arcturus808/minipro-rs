@@ -231,6 +231,15 @@ layout toggles. Focus state is ephemeral view state: it does not participate
 in dirty snapshots, resets when the entry context/kind changes, and Escape
 first leaves focus mode before the normal guarded-close path runs.
 
+The modal shell is user-resizable independently of entry data. Dragging the
+bottom-right grip persists width/height through the settings store (`null`
+means the adaptive 1280×880-capped default); arrow keys provide keyboard
+resizing and Enter/Space/double-click resets. Dimensions are clamped to the
+current application window at render time rather than rewritten, so shrinking
+the main window does not discard a larger stored preference. This sizing is
+shared by memory, logic, import-preview, normal, and focus layouts and never
+participates in dirty snapshots.
+
 Pin roles in the vector editor (input/output/clock/GND/VCC/mixed/ignore)
 are editing affordances only and are deliberately NOT persisted in XML —
 the vector symbols themselves carry directions row-by-row, and vendor data

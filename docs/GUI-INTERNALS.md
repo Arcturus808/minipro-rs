@@ -340,9 +340,24 @@ filled primary remains reserved for forward actions such as Create entry.
 The modal's right side is a fixed-height flex column with a scrollable
 `.editor-main` and a persistent `.editor-footer`; action buttons and current
 validation/status notices stay visible while long vector content scrolls.
-The modal itself fills the padded backdrop up to `max-width: 1120px` and
-`max-height: 820px` rather than using viewport percentages that ignore the
-backdrop padding.
+The modal itself defaults to `width: min(1280px, 100%)` and
+`height: min(880px, 100%)` so large application windows get a larger editing
+surface while smaller windows still shrink the modal inside the padded
+backdrop. User sizing is frontend shell state persisted through the
+`customEditorWidth`/`customEditorHeight` settings keys; `null` means the
+adaptive default. The bottom-right grip is a keyboard-focusable button using
+pointer capture: drag resizes both dimensions, arrow keys resize one
+dimension at a time, and Enter/Space/double-click clears the overrides. The
+footer reserves enough right padding for the grip so it cannot overlap Close.
+
+Persisted dimensions are applied as `min(<size>px, 100%)` inline. That is
+intentional: shrinking the main window clamps the visible modal without
+discarding the user's preferred size, and enlarging the window restores it.
+Keep the minimum-size clamping in the resize logic rather than fixed CSS so
+very small windows can still use all available space. Modal dimensions are
+view state, not dirty state; Settings → Reset layout & font size clears them.
+One shell size is shared by memory, logic, import-preview, normal, and focus
+layouts.
 
 Vector-table focus mode is a coordinated parent/child layout state. The
 parent binds `vectorTableExpanded` into `LogicVectorEditor.svelte`; when the

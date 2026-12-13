@@ -260,12 +260,14 @@
         <h3 class={`text-sm font-semibold border-b pb-1 ${isDark ? 'text-gray-200 border-slate-600' : 'text-gray-700 border-gray-300'}`}>Layout</h3>
         <button
           class="btn preset-tonal text-sm w-full"
-          title="Reset panel layout, hex font size and window size to defaults"
+          title="Reset panel layout, hex font size, custom editor size, and window size to defaults"
           onclick={async () => {
             // Reset panel percentages to defaults
             update("leftPanelPercent", 0.20);
             update("rightPanelPercent", 0.25);
             update("hexViewerFontSize", 13);
+            update("customEditorWidth", null);
+            update("customEditorHeight", null);
             // Clear saved window size and re-apply dynamic sizing
             const [winW, winH] = await invoke<[number, number]>("get_dynamic_window_size");
             const win = getCurrentWindow();
@@ -278,7 +280,7 @@
         >
           Reset layout & font size
         </button>
-        <p class={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>Resets panel widths, font size, and window position to defaults. Takes effect immediately.</p>
+        <p class={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>Resets panel widths, font size, custom editor modal sizing, and window position to defaults. Takes effect immediately.</p>
       </div>
 
       <!-- Hex Viewer -->

@@ -18,6 +18,8 @@ export interface AppSettings {
   rightPanelPercent: number;
   windowWidth: number | null;
   windowHeight: number | null;
+  customEditorWidth: number | null;
+  customEditorHeight: number | null;
   customDbDir: string | null;
   simulatedModel: string | null;
   maskSerial: boolean;
@@ -43,6 +45,8 @@ const DEFAULTS: AppSettings = {
   rightPanelPercent: 0.25,
   windowWidth: null,
   windowHeight: null,
+  customEditorWidth: null,
+  customEditorHeight: null,
   customDbDir: null,
   simulatedModel: null,
   maskSerial: false,
