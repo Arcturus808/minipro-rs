@@ -84,6 +84,13 @@ This is a living list of features and improvements planned for minipro-rs.
   - **Verification:** unit-test rectangle normalization, paste clipping/expansion, fill repetition, cut/paste behavior, undo transaction boundaries, and pin-count resizing. Manually verify keyboard-only editing, mouse selection, 14/28/64-pin layouts, horizontal scrolling, light/dark themes, spreadsheet round-trips, and preservation of the existing unsaved-hardware test loop. Retake the custom-entry screenshot only after the visual interaction model is stable.
   - **Priority: low-medium** — real authoring convenience for the retro-repair/PLA workflows that motivated M8, but not required for correctness; external spreadsheet round-trips remain available.
 
+- [ ] **In-app unsaved-change confirmation dialog** — replace the custom-entry editor's native Yes/No prompts with an accessible Svelte/Skeleton confirmation dialog
+  - **Motivation:** the native Tauri prompt uses generic Yes/No labels, plays a jarring Windows warning sound on repeated editing workflows, contributes to the WebView2 native-dialog event-loop-freeze problem class, and cannot grow into a clearer three-way Save/Discard/Cancel flow.
+  - **Scope:** start with the custom-entry editor's close/entry-switch/new-entry/donor-replacement prompts. Use the already-present Skeleton/Zag modal primitives rather than hand-rolling focus management. Labels must name the destructive action explicitly (for example Cancel versus Discard changes); initial focus belongs on the safe cancel action; backdrop/Escape behavior must compose predictably with the already-open custom-entry modal and vector context menus.
+  - **Design constraint:** do not implement implicit save-and-close until validation failure handling is designed. A silent failure or an unexpected return to the form would be worse than the simpler Cancel/Discard dialog.
+  - **Verification:** keyboard-only operation, focus containment and restoration, repeated prompt attempts, light/dark themes, no audible system alert, all guarded close/navigation paths, and no regression in exact-undo-to-clean dirty detection.
+  - **Priority: medium** — small surface area, but it protects user work and removes a recurring audible/UX annoyance.
+
 ## Backlog
 
 - [ ] **Node LTS alignment for frontend tooling** — standardize local development and CI expectations on a supported Node LTS rather than the incidental local Node 23 installation
@@ -91,6 +98,13 @@ This is a living list of features and improvements planned for minipro-rs.
   - **Preferred direction:** Node 24 LTS, because it satisfies Vitest 4/Vite 6 and aligns with the release workflow's `node-version: 'lts/*'`; Node 22 LTS is the conservative fallback. Document the chosen version, consider `.nvmrc`/`.node-version` or Volta metadata, and only add a strict `package.json` `engines` range if contributor enforcement proves necessary.
   - **Verification:** clean `npm ci`, `npm run check`, `npm test`, production Vite build, `cargo tauri build --no-bundle`, and release-workflow compatibility. Regenerate or validate lockfile metadata if the npm major version changes.
   - **Priority: low-medium** — not urgent because Vitest currently runs locally, but worth resolving before frontend tests become part of routine CI or contributor workflows.
+
+- [ ] **Skeleton v5 migration evaluation** — move the GUI from the v3-era Skeleton packages to the current supported design-system line on a dedicated branch
+  - **Current state:** the GUI uses `@skeletonlabs/skeleton` 3.x and `@skeletonlabs/skeleton-svelte` 1.x. Framework-component usage is deliberately small (`Segment` only, for custom-entry type and Expected/Measured result view), but visual exposure is broad through Skeleton/Tailwind table globals, buttons, tonal/filled presets, spacing, theme variables, and dense custom layouts.
+  - **Migration path:** handle v3→v4 and then v4→v5 sequentially rather than treating this as a simple dependency bump. Use the upstream migration CLI where applicable, but review the diff manually. v4 renames/restructures framework components (`Segment` → `SegmentedControl`-style APIs); v5 substantially changes design tokens, utility classes, sizing, and theme internals.
+  - **Branch discipline:** do not interleave this with feature work. Start only after the custom-entry/vector-editor branch is merged and screenshots are stable. The stock `cerberus` theme avoids a custom-theme conversion, and the installed Svelte version is already new enough, but dense screens still require visual parity review.
+  - **Verification:** clean `npm ci`, `npm run check`, `npm test`, production Vite build, `cargo tauri build --no-bundle`, light/dark comparison of the main window, hex viewer, settings, diagnostics, custom-entry editor, logic editor, and modal surfaces; retake affected committed screenshots only after visual differences are intentionally accepted.
+  - **Priority: low-medium** — worthwhile for upstream bug fixes and long-term maintainability, but not urgent; v3 currently works and the migration carries broad visual-regression risk.
 
 - [ ] **Skeleton Tabs operation selector** — replace the main-screen operation button strip with a semantic tab interface
   - **Motivation:** Read/Write/Verify/Erase/Blank Check/Chip ID/Logic Test/Config are mutually exclusive operation modes whose selection changes the options surface. That is closer to tab semantics than independent buttons, and Skeleton/Zag tabs provide established keyboard interaction, active-state semantics, and disabled-trigger behavior.
