@@ -480,7 +480,6 @@ one parser with no second format.
 
 ## Deferred / out of scope here
 
-- `.ULI` compatibility, ONFI identification, embedded pin maps,
-  logic-vector editor UI
+- `.ULI`/`.lgc` format compatibility, ONFI identification, embedded pin maps
 - friendly per-section VPP/VDD/VCC editing (requires model-correct encoding;
   raw packed voltage override is expert-only)

@@ -100,7 +100,7 @@ A terminal UI (`minipro-tui`) is included — a ratatui-based three-pane interfa
 - **USB reconnect hints** — connection button tooltip and error messages advise replugging on USB-related failures (Windows Selective Suspend, Linux autosuspend, macOS sleep power management)
 
 **Custom devices:**
-- **Custom chip entries** — add chip variants the vendor database doesn't know: second-source parts, new markings, small geometry deviations. The GUI editor clones the closest supported device — programming algorithm, pin routing, package flags, and electrical parameters inherited unchanged — then adjusts identity: name/aliases, manufacturer grouping, expected chip ID, memory geometry, and documented parameter deviations. Entries target TL866A/CS, TL866II+/T48/T56, and T76 database sections independently, and live in small per-user overlay files that merge over whichever base database is active — they survive database updates, and export/import shares them across machines. Open the editor from the **+ Custom** button in the device panel — see [Adding a custom device](#adding-a-custom-device)
+- **Custom device entries** — add chip variants the vendor database doesn't know: second-source parts, new markings, small geometry deviations. The GUI editor clones the closest supported device — programming algorithm, pin routing, package flags, and electrical parameters inherited unchanged — then adjusts identity: name/aliases, manufacturer grouping, expected chip ID, memory geometry, and documented parameter deviations. The same unified editor authors logic IC test-vector entries from scratch or from pin-compatible donors, with keyboard/paste vector entry, spreadsheet-style selection/fill/undo, pin-role guidance, test-before-save, and inline expected/measured result comparison. Memory entries target TL866A/CS, TL866II+/T48/T56, and T76 database sections independently. Custom entries live in small per-user overlay files that merge over whichever base database is active — they survive database updates, and export/import shares them across machines. Open the editor from the **+ Custom** button in the device panel — see [Adding a custom device](#adding-a-custom-device)
 
 ![MINIPRO-RS GUI — Custom Device Entries editor](docs/screenshots/custom_chip_entries.png)
 
@@ -121,7 +121,7 @@ A terminal UI (`minipro-tui`) is included — a ratatui-based three-pane interfa
 ![MINIPRO-RS GUI — Diagnostics Panel](docs/screenshots/diagnostics_panel.png)
 - Adjustable hex viewer font size (10-16px) with persistence, using the **Hack** open-source monospace font
 - **Draggable panel splitters**: resize Device Selector, Hex Viewer, and Terminal to your preference — widths persist across sessions
-- **Layout reset** in Settings: one-click restore of panel widths, font size, and window position
+- **Layout reset** in Settings: one-click restore of panel widths, hex font size, custom editor modal sizing, and window position
 - Settings persistence (theme, operation defaults, last directory, hex font size, panel widths)
 - Icon-based top bar (gear settings, monitor/moon/sun theme toggles)
 - **Simulated-programmer mode** — exercise the UI with no hardware attached: pick a model in Settings → Simulation (persisted, applied live and at startup; the status badge turns amber `MODEL · simulated`), run `minipro-tui --simulate MODEL`, or set `MINIPRO_SIMULATE_PROGRAMMER` before launch. Device search, device info, and the ICSP/ZIF diagrams work; chip operations refuse with "simulated programmer — operations need real hardware"
@@ -522,9 +522,11 @@ The GUI editor is the recommended path.
 
 **Opening the editor:** in the main window, from the **+ Custom** button in the device panel, the **Try adding … as a custom entry** button that appears in device-search results when a search finds no match, the chip-ID mismatch prompt, or the **Edit** link in the selected-device card of a user-defined entry.
 
-**Using the editor:** it copies settings from an existing supported device. Choose the closest device — package, pin count, memory type, and capacity should match — then edit only identity fields and documented deviations. Programming settings, pin routing, package flags, and unknown attributes are copied unchanged. The suggestion list ranks devices by name and structural similarity; if no plausible device exists, that usually means the programmer firmware does not support that chip class.
+**Using the editor:** for memory devices, it copies settings from an existing supported device. Choose the closest device — package, pin count, memory type, and capacity should match — then edit only identity fields and documented deviations. Programming settings, pin routing, package flags, and unknown attributes are copied unchanged. The suggestion list ranks devices by name and structural similarity; if no plausible device exists, that usually means the programmer firmware does not support that chip class.
 
-A careful test-first workflow is essential:
+For logic ICs, choose **Logic test vectors** and either clone a pin-compatible donor or create a scratch entry. The vector grid supports keyboard-first editing, TSV/CSV paste, rectangular selection, fill operations, row operations, undo/redo, pin-role guidance, and an expanded focus layout for wide or long tables. Use **Test vectors on inserted chip** to run the unsaved table against real silicon before committing it.
+
+For memory variants, a careful test-first workflow is essential:
 
 1. Select the closest supported device.
 2. Leave the expected chip ID blank/zero until the real silicon has been read.
@@ -532,12 +534,12 @@ A careful test-first workflow is essential:
 4. Use the editor's **Read ID** button or the normal Chip ID operation to record the real ID, then edit the entry.
 5. Treat incorrect voltage or geometry overrides as hazardous: they can drive incorrect voltages or program incorrect addresses. Parameter overrides should come from the chip datasheet, not guesswork.
 
-Entries can be created for TL866A/CS, TL866II+/T48/T56, and T76 database sections independently. User-defined entries appear with a distinct color in GUI search results; overrides of built-in names use an amber variant. The TUI marks them with `*`.
+Memory entries can be created for TL866A/CS, TL866II+/T48/T56, and T76 database sections independently. User-defined entries appear with a distinct color in GUI search results; overrides of built-in names use an amber variant. The TUI marks them with `*`.
 
 Custom entries live in small overlay files rather than replacing the multi-megabyte vendor database:
 
 - `custom-infoic.xml` — memory, MCU, PLD, NAND, and similar programmable devices;
-- `custom-logicic.xml` — logic IC entries (hand-authored only; there is no vector editor yet).
+- `custom-logicic.xml` — logic IC test-vector entries.
 
 The files are stored in the per-user data directory (`%LOCALAPPDATA%\minipro-rs\` on Windows, `~/.local/share/minipro-rs/` on Linux, `~/Library/Application Support/minipro-rs/` on macOS). They merge over whichever base database is active, including the bundled database or a directory selected in Settings. If a custom entry uses the same alias as a built-in entry, the custom entry intentionally shadows the built-in one. Writes are atomic; a malformed hand-edited overlay is backed up before the editor rewrites it.
 
@@ -551,7 +553,7 @@ Advanced users can still hand-edit the overlay XML. Copy a complete existing-dev
 
 A whole-file custom database directory remains useful for community vector packs or wholesale database replacements, but it is no longer the recommended way to add one chip variant: a minimal replacement file drops every other built-in device, while the overlay preserves the base database and receives database updates normally.
 
-For hand-editing the overlay files directly — multi-entry work, logic IC vectors, or simply understanding what the editor does — see [docs/CUSTOM-DEVICES-HAND-AUTHORING.md](docs/CUSTOM-DEVICES-HAND-AUTHORING.md), a guided reference covering the entry anatomy, attribute reference, and validation workflow.
+For hand-editing the overlay files directly — multi-entry work, generated or bulk logic-vector tables, or simply understanding what the editor does — see [docs/CUSTOM-DEVICES-HAND-AUTHORING.md](docs/CUSTOM-DEVICES-HAND-AUTHORING.md), a guided reference covering the entry anatomy, attribute reference, and validation workflow.
 
 ---
 
