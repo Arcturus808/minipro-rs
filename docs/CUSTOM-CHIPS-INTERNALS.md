@@ -200,6 +200,52 @@ duplicable. Duplication intentionally goes through scratch create with the
 loaded rows rather than inventing provenance — an exact copy of a custom
 entry is not a clone of its original donor.
 
+Unsaved-change protection is snapshot-based rather than undo-depth-based.
+The editor serializes the persistable memory or logic form state into a
+canonical JSON snapshot (logic rows through the same spaced uppercase wire
+shape used for saves), stores that snapshot when an entry/blank form is
+loaded and after each successful save, and compares the current snapshot on
+close. Exact manual reverts and undoing every vector edit therefore make the
+form clean again, while view-only state — selection, zoom, measured results,
+Expected/Measured mode, and editor-only pin roles — never contributes. All
+modal close paths (backdrop, header close, footer Close, Escape) funnel
+through the same confirmation path; switching sidebar entries and starting a
+new entry use it too. Logic donor replacement has a separate voltage/pins/
+vector-matrix baseline so donor-search typing itself does not trigger a
+replacement warning, while genuine edits lost by loading donor vectors do.
+Selecting a memory entry resets the hidden logic form; otherwise supposedly
+discarded logic edits could survive invisibly and reappear later. The current
+prompt is the existing native Yes/No confirmation: Yes continues the
+destructive action, No leaves the editor unchanged.
+
+Vector-table focus mode is coordinated modal/editor layout state rather than
+a separate nested editor. `CustomChipEditor.svelte` owns the boolean for the
+current entry-editing context and binds it into `LogicVectorEditor.svelte`; the
+vector toolbar toggle flips that binding. While active the parent hides the
+entry sidebar plus donor/metadata controls, the vector editor hides its
+pin-definition panel, `.editor-main` stops being an independent scroller,
+and the vector panel/grid flex to the remaining modal height. The component
+instance is intentionally preserved so rows, pin roles, undo history,
+selection, zoom, hardware results, and Expected/Measured state survive
+layout toggles. Focus state is ephemeral view state: it does not participate
+in dirty snapshots, resets when the entry context/kind changes, and Escape
+first leaves focus mode before the normal guarded-close path runs.
+
+The modal shell is user-resizable independently of entry data. Dragging the
+bottom-right grip persists width/height through the settings store (`null`
+means the adaptive 1280×880-capped default); arrow keys provide keyboard
+resizing and Enter/Space/double-click resets. Dimensions are clamped to the
+current application window at render time rather than rewritten, so shrinking
+the main window does not discard a larger stored preference. This sizing is
+shared by memory, logic, import-preview, normal, and focus layouts and never
+participates in dirty snapshots.
+
+The fixed-width entry sidebar handles long primary names by wrapping them to
+at most two lines and exposing the full name in the row tooltip. Horizontal
+scrolling and a continuously draggable sidebar splitter are deliberate
+non-goals for now: the former is poor navigation ergonomics, while focus mode
+and whole-modal resizing already cover the workspace-pressure use cases.
+
 Pin roles in the vector editor (input/output/clock/GND/VCC/mixed/ignore)
 are editing affordances only and are deliberately NOT persisted in XML —
 the vector symbols themselves carry directions row-by-row, and vendor data
@@ -215,9 +261,59 @@ rows cross the frontend/backend boundary as one space-separated symbol
 string per vector. The paste parser accepts TSV/CSV/whitespace data,
 expands contiguous symbol runs, preserves empty delimited cells as `X`,
 and strips the `Vec`/`PinN` header plus leading row-number column emitted
-by the editor's own Copy TSV button. Row insert/duplicate/delete/reorder
-and set-column operations mutate the frontend row matrix only; backend
-write plans still replace vector XML atomically.
+by the editor's own Copy table button. Row insert/duplicate/delete/reorder,
+set-column operations, paste expansion, keyboard cell entry, and editor-only
+pin-role changes mutate only the frontend document; backend write plans
+still replace vector XML atomically. Rows created by add/insert or paste
+expansion seed strict power-pin constants (`G`/`V`) instead of producing
+spurious power-role conflicts. Those mutations are transactioned
+through `logicVectorEditing.ts` so each user-level action undo/redoes as
+one unit (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z). History includes pin roles,
+clears on donor/entry reloads and pin-count dimension changes, and does
+not make external document loads themselves undoable.
+
+Vector selection is a single contiguous rectangle rather than a multi-range
+spreadsheet model. Row and column selections are represented as full-width or
+full-height rectangles, keeping hit-testing and clipping uniform. Ctrl+C
+copies only the selected rectangle as a bare symbol matrix, while Copy table
+is the explicit whole-table export with headers/vector numbers. Multi-cell
+selections constrain paste: one copied cell fills the selection, exact-size
+multiples tile without partial repetition, and other sources paste once from
+the top-left clipped to the selection. With only one active cell, the legacy
+permissive anchor behavior remains: full-width rows align to pin 1 and pasted
+matrices may append rows. Ragged paste rows leave holes unchanged rather than
+inventing symbols. Delete/Backspace clears the selected rectangle, and Ctrl+X
+copies before clearing; because strict power pins have no blank state, clearing
+uses role-safe neutral symbols (`G`/`V` for power, `X` elsewhere). If the
+clipboard write fails, cut must not clear anything.
+
+The vector context menu provides the explicit structural clipboard actions.
+It opens from data cells and row/column headers (or Shift+F10/the keyboard
+Menu key at the active cell), preserving an existing rectangle when the click
+is inside it and otherwise preselecting the clicked target. Paste overwrite
+uses the normal range-aware paste path. Paste as new rows below inserts the
+parsed matrix below the selected rectangle, aligned to pin 1; inserted rows
+are complete neutral rows before matrix cells are written, so narrow data
+leaves strict power pins at `G`/`V` and other trailing cells at `X`, while
+excess columns clip with a warning. Row insert/duplicate/delete actions use
+the rows geometrically intersected by the visible selection, independent of
+how that selection was created; multi-row menu labels disclose the count,
+duplicated blocks land immediately below the source rows, and deletion is
+disabled when it would leave no vector rows. Fill selection with X is
+literal rather than role-safe, so it can intentionally produce visibly
+invalid strict-power cells. Keyboard menu navigation keeps focus inside the
+menu, and Escape stops at the menu rather than closing the surrounding
+custom-entry modal.
+
+The lower-right fill handle expands the selected rectangle to the bounding
+rectangle formed with the drag endpoint. Unlike spreadsheet autofill, diagonal
+drags are not constrained to one axis: vector fill only repeats discrete
+symbols, never extrapolates series, so the source pattern tiles periodically
+in both dimensions across that bounding rectangle. Source cells remain
+unchanged, partial repetitions are allowed, pure horizontal/vertical drags
+are one-dimensional cases of the same operation, cross-role results rely on
+normal validation marking rather than coercion, and each release commits one
+undo transaction before selecting the complete bounding rectangle.
 
 `test_logic_vectors` is the test-before-save command. It validates the
 rows and voltage, builds a rootless in-memory LOGIC fragment named
@@ -384,7 +480,6 @@ one parser with no second format.
 
 ## Deferred / out of scope here
 
-- `.ULI` compatibility, ONFI identification, embedded pin maps,
-  logic-vector editor UI
+- `.ULI`/`.lgc` format compatibility, ONFI identification, embedded pin maps
 - friendly per-section VPP/VDD/VCC editing (requires model-correct encoding;
   raw packed voltage override is expert-only)

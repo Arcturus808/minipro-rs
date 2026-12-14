@@ -50,6 +50,11 @@ frontend store while masking is on, and toggling re-fetches the cached
 info so the display updates without a USB reconnect. `serial_number` in
 the DTO is already the *masked* value by the time Svelte sees it.
 
+**Frontend verification gates:** `npm run check` must report zero
+errors/warnings; `npm test` runs the Vitest helper suite. Pure matrix,
+selection, clipboard-shape, fill, and history logic should live outside
+Svelte event handlers so it remains testable there.
+
 **Pre-commit verification (release exe, no installers):**
 
 ```powershell
@@ -280,11 +285,12 @@ gui/
         IcspConnectorDiagram.svelte — ICSP connector diagram (right sidebar; shown when icspMode is "icsp" or "icsp_no_vcc"); renders pin numbering plus per-class signal wiring when a verified table exists
         FuseBitDecoder.svelte   — AVR fuse bit decoder (8-bit grid with named fields, shown in config panel when fuseBitDefs store is non-null)
         LogicTestGrid.svelte    — zoomable color-coded logic test result grid (Ctrl+Scroll zoom, copy-to-clipboard TSV)
-        LogicVectorEditor.svelte — editable logic vector grid with pin-role panel, keyboard/paste bulk entry, row/column operations, test-before-save, and inline Expected/Measured hardware-result diffing
+        LogicVectorEditor.svelte — editable logic vector grid with pin-role panel, keyboard/paste bulk entry, rectangular selection, row/column operations, fill-handle pattern expansion, transaction undo/redo, test-before-save, and inline Expected/Measured hardware-result diffing
         IdentifyResults.svelte  — logic IC identify results table (passing matches only, Select/favorite/deselect buttons)
         SettingsPanel.svelte     — theme, defaults, layout reset, custom database directory picker
         ProgressPanel.svelte     — operation progress + cancel
       customChips.ts             — typed custom-chip command invoke boundary (camelCase nested inputs)
+      logicVectorEditing.ts      — pure vector-document matrix/history helpers (immutable transactions, undo/redo stacks, geometry resize) with Vitest coverage
       file-dialog.ts             — Tauri dialog wrappers (file open/save, directory picker)
   src-tauri/
     src/
@@ -334,9 +340,47 @@ filled primary remains reserved for forward actions such as Create entry.
 The modal's right side is a fixed-height flex column with a scrollable
 `.editor-main` and a persistent `.editor-footer`; action buttons and current
 validation/status notices stay visible while long vector content scrolls.
-The modal itself fills the padded backdrop up to `max-width: 1120px` and
-`max-height: 820px` rather than using viewport percentages that ignore the
-backdrop padding.
+The modal itself defaults to `width: min(1280px, 100%)` and
+`height: min(880px, 100%)` so large application windows get a larger editing
+surface while smaller windows still shrink the modal inside the padded
+backdrop. User sizing is frontend shell state persisted through the
+`customEditorWidth`/`customEditorHeight` settings keys; `null` means the
+adaptive default. The bottom-right grip is a keyboard-focusable button using
+pointer capture: drag resizes both dimensions, arrow keys resize one
+dimension at a time, and Enter/Space/double-click clears the overrides. The
+footer reserves enough right padding for the grip so it cannot overlap Close.
+
+Persisted dimensions are applied as `min(<size>px, 100%)` inline. That is
+intentional: shrinking the main window clamps the visible modal without
+discarding the user's preferred size, and enlarging the window restores it.
+Keep the minimum-size clamping in the resize logic rather than fixed CSS so
+very small windows can still use all available space. Modal dimensions are
+view state, not dirty state; Settings → Reset layout & font size clears them.
+One shell size is shared by memory, logic, import-preview, normal, and focus
+layouts.
+
+Vector-table focus mode is a coordinated parent/child layout state. The
+parent binds `vectorTableExpanded` into `LogicVectorEditor.svelte`; when the
+vector toolbar toggle sets it, the parent hides the entry sidebar and all
+metadata/donor controls while the vector editor hides its pin-definition
+panel. `.editor-main` switches to a non-scrolling flex column and the vector
+grid becomes the primary vertical/horizontal scroller. Do not implement this
+as a separate modal or recreate the vector editor: preserving the component
+instance is what keeps rows, undo history, selection, active cell, zoom,
+hardware results, and Expected/Measured state intact. Focus mode is ephemeral
+view state, not dirty state; entry-kind/context changes reset it, and Escape
+collapses it before invoking the modal's guarded close flow.
+
+Unsaved-change handling belongs in this component rather than the vector
+editor because the destructive context switches are modal-level actions. It
+compares canonical snapshots of persistable form state, not undo history:
+successful saves and entry loads establish clean baselines, exact reverts are
+clean, and ephemeral view/editor-only state is excluded. Every close path
+must call the shared guarded close helper; do not reintroduce direct
+`onClose()` bindings. Sidebar entry switches and new-entry creation use the
+same guard, while logic donor replacement is guarded against a separate
+voltage/pin-count/vector-matrix baseline so ordinary donor-search typing is
+not itself treated as vector replacement.
 
 Sidebar grouping must key logical entries by database kind + name. Memory
 and logic overlays are independent namespaces: the same name may legitimately
@@ -345,15 +389,114 @@ selection carries the same kind prefix across IPC (an internal ASCII unit
 separator encoding); a bare name would export same-named entries from both
 overlays even when only one sidebar row was ticked.
 
+Long entry names are handled by wrapping/clamping the primary name to two
+lines (`overflow-wrap: anywhere` is required for unbroken part-number-like
+strings) plus a full-name row tooltip. Do not replace this with horizontal
+sidebar scrolling: panning a navigation list hides row starts/checkboxes and
+makes similarly prefixed entries harder to scan. A continuously draggable
+entry-sidebar splitter was deliberately deferred after vector focus mode and
+whole-modal resizing; revisit it only if two-line wrapping plus tooltips
+proves insufficient in real use.
+
 Vector editor invariants:
 
 - Pin roles are editing guidance only, never persisted. Infer them from
   vector symbols when loading donor/custom rows, but keep `mixed` as the
   legitimate vendor-shaped input+output column escape hatch.
+- The vector table intentionally uses `width: max-content`. Skeleton's global
+  table styles force ordinary tables to `width: 100%`; relying on
+  `min-width: max-content` alone allowed WebView2 to compress columns in the
+  constrained normal layout instead of producing the grid's horizontal
+  scrollbar. Pin headers stick vertically (`top: 0`), vector-number row
+  headers stick horizontally (`left: 0`), and the top-left `Vec` corner must
+  have both offsets so it remains stationary in either scroll direction.
 - Rows are `string[][]` in the editor and convert only at the invoke
   boundary (`vectorRowsToWire` / `parseVectorRow`). Pasting accepts TSV,
   CSV, whitespace rows, contiguous symbol runs, and the editor's own copied
-  header/vector-number column.
+  header/vector-number column. Rows created by add/insert or automatic paste
+  expansion seed strict power roles (`G`/`V`) rather than starting as all
+  `X`; otherwise every new row would falsely conflict with GND/VCC roles.
+  Printable-key cell entry must ignore Ctrl/Meta/Alt-modified keys so Ctrl+V
+  reaches the paste event instead of being treated as a literal `V` cell edit.
+- Vector selection is one normalized contiguous rectangle backed by
+  anchor/focus coordinates; row, column, and all-table selections are
+  full-width/full-height rectangles rather than separate shapes.
+  `activeRow`/`activeCol` remain the editing cursor, while `selectionKind`
+  only controls directional extension. Mouse drag and Shift+click select
+  rectangles, row/pin headers click or drag-select rows and columns
+  (pin-header clicks also choose the column-fill target), and the supported
+  keyboard idioms are Shift+Arrow, Shift+Space, Ctrl+Space, Ctrl+Shift+Space,
+  and Ctrl+A. Mutation entry points collapse/re-clamp selection around the
+  restored or resized matrix. Ctrl+C copies only the normalized rectangle as a bare symbol matrix;
+  Copy table remains the explicit whole-table export with headers/vector
+  numbers. Ctrl+X copies the rectangle before clearing it. Delete/Backspace
+  and cut clear the rectangle with role-safe neutral symbols (`X` except
+  strict power pins, which remain `G`/`V`); clipboard failure must prevent the
+  destructive half of cut. A multi-cell selection is the paste target: one
+  copied cell fills it, exact-dimension multiples tile without partial
+  repetition, and otherwise the source pastes once from the top-left clipped
+  to the selection. Ragged whitespace rows preserve holes rather than
+  overwriting those cells. A single active cell retains the legacy permissive
+  anchored paste, including full-row pin-one alignment and automatic downward
+  row expansion. Paste leaves the affected rectangle selected; clear/cut leave
+  the source rectangle selected. Each is one undo transaction.
+- The vector context menu uses one compact action set for data cells and
+  row/column headers. Right-clicking inside the current rectangle preserves
+  that rectangle while moving the active cursor to the clicked cell;
+  right-clicking outside it selects the clicked cell, row, or column first.
+  Column-header menus disable row-structural actions because they have no
+  meaningful row context. The menu can also be opened with Shift+F10 or the
+  keyboard Menu key; it starts with focus on the menu container rather than a
+  destructive item, Arrow/Home/End navigates enabled actions, Enter/Space
+  activates, and menu key events stop propagation so Escape closes only the
+  menu rather than the parent custom-entry modal. Paste overwrite delegates
+  to the same range-aware paste path as Ctrl+V. Paste as new rows below
+  parses the same clipboard formats, inserts complete rows below the selected
+  rectangle aligned to pin 1, seeds missing cells with role-safe neutral
+  symbols, clips excess columns with a warning, selects the inserted block,
+  and commits as one undo transaction. Fill selection with X is deliberately
+  literal and permissive, unlike role-safe Delete/Backspace clearing; strict
+  power cells can therefore become visibly invalid `X`.
+- Structural row insert/duplicate/delete operations use the rows
+  geometrically intersected by the visible selection, regardless of whether
+  that selection was created by cell dragging, row/column headers, or
+  keyboard shortcuts. The menu labels disclose multi-row counts. Insertion
+  places that many neutral rows above or below the selected row span,
+  duplication copies complete rows in order immediately below the source
+  block, and deletion removes the complete intersected rows. Deletion is
+  disabled whenever it would leave the table empty. Toolbar buttons use the
+  same row span but keep static visible labels, with counts confined to
+  tooltips: selection-dependent control widths can move the grid during an
+  active drag and create a hit-testing/layout feedback loop. The vector grid
+  also disables native text selection so header-initiated drags remain row or
+  column selection gestures rather than browser text selection.
+- The lower-right fill handle deliberately does not use the spreadsheet
+  one-axis diagonal constraint. Vector fills only repeat discrete symbols —
+  they never extrapolate numeric series or formulas — so the drag target is
+  the rectangular bounding box formed by the source selection and pointer
+  cell. The source rectangle supplies a two-dimensional periodic pattern and
+  remains unchanged; every other cell in the bounding box is overwritten,
+  including partial repetitions. Pure horizontal and vertical fills are the
+  one-dimensional cases of the same rule. During the drag the normal solid
+  selection perimeter is replaced by a dashed perimeter around the complete
+  bounding rectangle; release commits one undo transaction and selects that
+  rectangle. Filling is permissive across pin roles and relies on the normal
+  invalid-cell rendering/validation rather than silently coercing symbols.
+- User-level document mutations go through the transaction-aware helpers in
+  `logicVectorEditing.ts`; do not assign replacement row/pin-type state
+  directly in event handlers. One action is one undo transaction even when
+  it touches many cells: cell entry/delete, paste expansion, fill-handle
+  expansion, row operations, and column fills are batched. Pin-role edits are
+  included in the same history because roles affect validation and subsequent
+  keyboard entry.
+  No-op mutations do not pollute the undo stack, a new mutation clears redo,
+  and history is capped rather than growing without bound.
+- Undo/redo restores rows plus editor-only pin roles, but pin-role-only
+  transactions do not invalidate hardware results because roles never reach
+  the tester. Vector-changing transactions do invalidate results. History
+  is cleared when the parent reloads a donor/entry (`historyKey` includes a
+  load epoch) or when pin-count normalization changes matrix dimensions;
+  those external replacements are not themselves undoable.
 - `testLogicVectors` invokes `test_logic_vectors`, not `do_logic_test` —
   the former builds an ephemeral in-memory device so users can test unsaved
   rows without selecting or saving a database entry.

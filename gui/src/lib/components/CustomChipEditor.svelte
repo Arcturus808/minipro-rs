@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
+  import { get } from "svelte/store";
   import { Segment } from "@skeletonlabs/skeleton-svelte";
   import { deselectDevice, selectDevice as selectDeviceStore } from "../stores/device";
   import { doChipId } from "../stores/operations";
@@ -33,6 +34,7 @@
     type ChipFormInput,
   } from "../customChips";
   import { confirmDialog, pickOpenFile, pickSaveFile } from "../file-dialog";
+  import { settings, setSetting } from "../stores/settings";
   import LogicVectorEditor from "./LogicVectorEditor.svelte";
 
   let {
@@ -61,6 +63,9 @@
     ["voltages", "Packed voltages (expert)"],
   ] as const;
   const NAND_ONLY_PARAMS = new Set(["pages_per_block"]);
+  const CUSTOM_EDITOR_BACKDROP_INSET = 40;
+  const MIN_CUSTOM_EDITOR_WIDTH = 720;
+  const MIN_CUSTOM_EDITOR_HEIGHT = 480;
   const XG_VCC: Record<number, string> = {0x00:"5",0x01:"3.3",0x02:"4",0x03:"4.5",0x04:"5.5",0x05:"6.5",0x06:"1.8",0x07:"2.5",0x08:"3",0x09:"1.2",0x0a:"4.75",0x0b:"5.25",0x0c:"5.75",0x0d:"6",0x0e:"6.25"};
   const TL866A_VCC: Record<number, string> = {0x00:"5",0x01:"4",0x02:"3.3",0x03:"6.5",0x04:"5.5",0x05:"4.5"};
   const XG_VPP: Record<number, string> = {0x00:"12",0x10:"9",0x20:"9.5",0x30:"10",0x40:"11",0x50:"11.5",0x60:"12.5",0x70:"13",0x80:"13.5",0x90:"14",0xa0:"14.5",0xb0:"15.5",0xc0:"16",0xd0:"16.5",0xe0:"17",0xf0:"18",0xf1:"25",0xf2:"21"};
@@ -92,6 +97,7 @@
   let logicPins = $state(14);
   let logicRows = $state<string[][]>([]);
   let logicPinTypes = $state<string[]>([]);
+  let logicHistoryEpoch = $state(0);
   let logicDonorLoading = $state(false);
   let name = $state("");
   let group = $state("");
@@ -116,6 +122,23 @@
   let importPath = $state("");
   let importSelection = $state<Set<string>>(new Set());
   let importing = $state(false);
+  let formBaselineSnapshot = $state<string | null>(null);
+  let logicVectorBaselineSnapshot = $state<string | null>(null);
+  let discardPromptOpen = $state(false);
+  let vectorTableExpanded = $state(false);
+  let modalEl: HTMLDivElement;
+  let customModalWidth = $state<number | null>(normalizePersistedEditorDimension(get(settings).customEditorWidth));
+  let customModalHeight = $state<number | null>(normalizePersistedEditorDimension(get(settings).customEditorHeight));
+  let modalResizeSaveTimeout: ReturnType<typeof setTimeout> | null = null;
+  let modalResizeSession: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startWidth: number;
+    startHeight: number;
+    moved: boolean;
+  } | null = null;
+  let suppressModalResizeClick = false;
 
   let logicalEntries = $derived.by(() => {
     const map = new Map<string, LogicalEntry>();
@@ -169,6 +192,197 @@
         ? logicRows.length > 0 && logicPins >= 4 && logicPins <= 64
         : sections.length > 0 && (mode === "update" || donor !== null)),
   );
+  let logicHistoryBase = $derived(
+    mode === "update"
+      ? `update:${originalName}`
+      : donor && donorIsLogic(donor)
+        ? `logic-donor:${donor.name}`
+        : "blank-logic-entry",
+  );
+  let logicHistoryKey = $derived(`${logicHistoryBase}:${logicHistoryEpoch}`);
+  let vectorFocusActive = $derived(vectorTableExpanded && entryKind === "logic" && !importPreview);
+  let customModalStyle = $derived.by(() => {
+    const rules: string[] = [];
+    if (customModalWidth !== null) rules.push(`width: min(${customModalWidth}px, 100%)`);
+    if (customModalHeight !== null) rules.push(`height: min(${customModalHeight}px, 100%)`);
+    return rules.join("; ");
+  });
+
+  function normalizePersistedEditorDimension(value: number | null): number | null {
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+  }
+
+  function clampEditorDimension(value: number, minimum: number, available: number): number {
+    const maximum = Math.max(1, available);
+    const effectiveMinimum = Math.min(minimum, maximum);
+    return Math.round(Math.max(effectiveMinimum, Math.min(value, maximum)));
+  }
+
+  function clampEditorWidth(value: number): number {
+    return clampEditorDimension(value, MIN_CUSTOM_EDITOR_WIDTH, window.innerWidth - CUSTOM_EDITOR_BACKDROP_INSET);
+  }
+
+  function clampEditorHeight(value: number): number {
+    return clampEditorDimension(value, MIN_CUSTOM_EDITOR_HEIGHT, window.innerHeight - CUSTOM_EDITOR_BACKDROP_INSET);
+  }
+
+  function persistCustomEditorSize() {
+    if (modalResizeSaveTimeout) {
+      clearTimeout(modalResizeSaveTimeout);
+      modalResizeSaveTimeout = null;
+    }
+    void Promise.all([
+      setSetting("customEditorWidth", customModalWidth),
+      setSetting("customEditorHeight", customModalHeight),
+    ]).catch(() => {});
+  }
+
+  function scheduleCustomEditorSizeSave() {
+    if (modalResizeSaveTimeout) clearTimeout(modalResizeSaveTimeout);
+    modalResizeSaveTimeout = setTimeout(() => {
+      modalResizeSaveTimeout = null;
+      persistCustomEditorSize();
+    }, 400);
+  }
+
+  function resetCustomEditorSize() {
+    customModalWidth = null;
+    customModalHeight = null;
+    persistCustomEditorSize();
+  }
+
+  function startCustomEditorResize(e: PointerEvent) {
+    if (e.button !== 0 || !modalEl) return;
+    e.preventDefault();
+    const rect = modalEl.getBoundingClientRect();
+    modalResizeSession = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startWidth: rect.width,
+      startHeight: rect.height,
+      moved: false,
+    };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
+  function moveCustomEditorResize(e: PointerEvent) {
+    const session = modalResizeSession;
+    if (!session || e.pointerId !== session.pointerId) return;
+    e.preventDefault();
+    const dx = e.clientX - session.startX;
+    const dy = e.clientY - session.startY;
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) session.moved = true;
+    customModalWidth = clampEditorWidth(session.startWidth + dx);
+    customModalHeight = clampEditorHeight(session.startHeight + dy);
+  }
+
+  function endCustomEditorResize(e: PointerEvent) {
+    const session = modalResizeSession;
+    if (!session || e.pointerId !== session.pointerId) return;
+    e.preventDefault();
+    modalResizeSession = null;
+    const target = e.currentTarget as HTMLElement;
+    if (target.hasPointerCapture(e.pointerId)) target.releasePointerCapture(e.pointerId);
+    if (session.moved) {
+      suppressModalResizeClick = true;
+      setTimeout(() => suppressModalResizeClick = false, 0);
+    }
+    persistCustomEditorSize();
+  }
+
+  function clickCustomEditorResize(e: MouseEvent) {
+    if (suppressModalResizeClick) {
+      suppressModalResizeClick = false;
+      return;
+    }
+    if (e.detail === 0 || e.detail >= 2) resetCustomEditorSize();
+  }
+
+  function keydownCustomEditorResize(e: KeyboardEvent) {
+    const step = e.shiftKey ? 40 : 8;
+    const rect = modalEl?.getBoundingClientRect();
+    if (!rect) return;
+    let resized = false;
+    if (e.key === "ArrowLeft") {
+      customModalWidth = clampEditorWidth(rect.width - step);
+      resized = true;
+    } else if (e.key === "ArrowRight") {
+      customModalWidth = clampEditorWidth(rect.width + step);
+      resized = true;
+    } else if (e.key === "ArrowUp") {
+      customModalHeight = clampEditorHeight(rect.height - step);
+      resized = true;
+    } else if (e.key === "ArrowDown") {
+      customModalHeight = clampEditorHeight(rect.height + step);
+      resized = true;
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      resetCustomEditorSize();
+      return;
+    }
+    if (!resized) return;
+    e.preventDefault();
+    scheduleCustomEditorSizeSave();
+  }
+
+  onDestroy(() => {
+    if (modalResizeSaveTimeout) {
+      clearTimeout(modalResizeSaveTimeout);
+      modalResizeSaveTimeout = null;
+      persistCustomEditorSize();
+    }
+  });
+
+  function canonicalSections(list: string[]): string[] {
+    return [...list].sort((a, b) => CUSTOM_SECTIONS.indexOf(a as any) - CUSTOM_SECTIONS.indexOf(b as any));
+  }
+
+  function logicVectorSnapshot(): string {
+    return JSON.stringify({
+      voltage: logicVoltage.trim() || "5V",
+      pins: logicPins ?? 0,
+      vectors: vectorRowsToWire(logicRows),
+    });
+  }
+
+  function formSnapshot(): string {
+    const shared = {
+      mode,
+      entryKind,
+      donor: mode === "clone" ? donor?.name ?? donorQuery.trim() : "",
+      name: name.trim(),
+      group: group.trim(),
+      note: note.trim(),
+    };
+    if (entryKind === "logic") {
+      return JSON.stringify({
+        ...shared,
+        voltage: logicVoltage.trim() || "5V",
+        pins: logicPins ?? 0,
+        vectors: vectorRowsToWire(logicRows),
+      });
+    }
+    return JSON.stringify({
+      ...shared,
+      chipId: chipId.trim(),
+      sections: canonicalSections(sections),
+      overrides: PARAMS
+        .map(([key]) => [key, (overrides[key] ?? "").trim()])
+        .filter(([, value]) => value.length > 0),
+    });
+  }
+
+  function markFormClean() {
+    formBaselineSnapshot = formSnapshot();
+  }
+
+  function markLogicVectorClean() {
+    logicVectorBaselineSnapshot = logicVectorSnapshot();
+  }
+
+  let formDirty = $derived(formBaselineSnapshot !== null && formSnapshot() !== formBaselineSnapshot);
+  let logicVectorDirty = $derived(logicVectorBaselineSnapshot !== null && logicVectorSnapshot() !== logicVectorBaselineSnapshot);
 
   function blankLogicRows(pinCount = logicPins, count = 4): string[][] {
     return Array.from({ length: count }, () => Array.from({ length: pinCount }, () => "X"));
@@ -179,11 +393,14 @@
     logicPins = pinCount;
     logicRows = blankLogicRows(pinCount);
     logicPinTypes = Array.from({ length: pinCount }, () => "mixed");
+    logicHistoryEpoch++;
+    markLogicVectorClean();
   }
 
   function setEntryKind(kind: "memory" | "logic") {
     if (mode === "update" || entryKind === kind) return;
     entryKind = kind;
+    vectorTableExpanded = false;
     donor = null;
     errors = [];
     warnings = [];
@@ -198,6 +415,7 @@
     mode = "clone";
     originalName = "";
     donor = null;
+    vectorTableExpanded = false;
     entryKind = "memory";
     resetLogicForm();
     donorQuery = query;
@@ -210,6 +428,47 @@
     errors = [];
     warnings = [];
     status = "";
+    markFormClean();
+  }
+
+  async function confirmDiscardChanges(action: string): Promise<boolean> {
+    if (!formDirty) return true;
+    if (discardPromptOpen) return false;
+    discardPromptOpen = true;
+    try {
+      return await confirmDialog(
+        "Unsaved changes",
+        `This custom entry has unsaved changes. ${action} will discard them. Continue?`,
+      );
+    } finally {
+      discardPromptOpen = false;
+    }
+  }
+
+  async function confirmLogicVectorReplacement(): Promise<boolean> {
+    if (!logicVectorDirty) return true;
+    if (discardPromptOpen) return false;
+    discardPromptOpen = true;
+    try {
+      return await confirmDialog(
+        "Replace vector edits?",
+        "Choosing a logic donor replaces the current vector table and its voltage/pin-count settings. Unsaved vector edits will be discarded. Continue?",
+      );
+    } finally {
+      discardPromptOpen = false;
+    }
+  }
+
+  async function requestClose() {
+    if (await confirmDiscardChanges("Closing this editor")) onClose();
+  }
+
+  async function requestResetClone(query = "") {
+    if (await confirmDiscardChanges("Starting a new entry")) resetClone(query);
+  }
+
+  async function requestSelectLogical(entry: LogicalEntry) {
+    if (await confirmDiscardChanges("Switching entries")) selectLogical(entry);
   }
 
   async function loadEntries() {
@@ -245,6 +504,7 @@
   }
 
   async function chooseDonor(d: CustomDonor) {
+    if (donorIsLogic(d) && !(await confirmLogicVectorReplacement())) return;
     donor = d;
     donorQuery = d.name;
     if (!group.trim()) group = d.manufacturer;
@@ -266,6 +526,8 @@
       logicRows = details.vectors.map(parseVectorRow);
       if (logicRows.length === 0) logicRows = blankLogicRows(details.pins);
       logicPinTypes = inferLogicPinTypes(logicRows, details.pins);
+      logicHistoryEpoch++;
+      markLogicVectorClean();
     } catch (e) {
       errors = [String(e)];
     } finally {
@@ -297,6 +559,7 @@
 
   function selectLogical(entry: LogicalEntry) {
     mode = "update";
+    vectorTableExpanded = false;
     originalName = entry.name;
     name = entry.name;
     group = entry.group;
@@ -314,13 +577,17 @@
       logicRows = parseVectorRowsFromSpan(logicRow.span);
       if (logicRows.length === 0) logicRows = blankLogicRows(logicPins);
       logicPinTypes = inferLogicPinTypes(logicRows, logicPins);
+      logicHistoryEpoch++;
+      markLogicVectorClean();
     } else {
       sections = entry.sections.filter((s) => CUSTOM_SECTIONS.includes(s as any));
       overrides = overridesFromSpans(entry.rows);
+      resetLogicForm();
     }
     errors = [];
     warnings = [];
     status = "";
+    markFormClean();
     if (entry.donor) void rankDonors();
   }
 
@@ -434,6 +701,8 @@
         status = `Saved '${input.group} :: ${input.name}' (${result.entries.length} logic entr${result.entries.length === 1 ? "y" : "ies"} written).`;
         await deselectDevice();
         await loadEntries();
+        markFormClean();
+        markLogicVectorClean();
         return;
       }
       const input = formInput();
@@ -448,6 +717,7 @@
         mode = "update";
         originalName = result.entries[0].name;
       }
+      markFormClean();
     } catch (e) {
       errors = [String(e)];
     } finally {
@@ -626,7 +896,8 @@
         e.preventDefault();
         if (showHelp) showHelp = false;
         else if (importPreview) cancelImport();
-        else onClose();
+        else if (vectorFocusActive) vectorTableExpanded = false;
+        else void requestClose();
       }
     };
     document.addEventListener("keydown", handler);
@@ -663,16 +934,18 @@
         if (existing) selectLogical(existing);
       }
       await rankDonors();
+      markFormClean();
     } catch (e) {
       errors = [String(e)];
     } finally {
+      if (formBaselineSnapshot === null) markFormClean();
       loading = false;
     }
   });
 </script>
 
-<div class="custom-modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-  <div class="custom-modal" role="dialog" aria-modal="true" aria-label="Custom device entry editor">
+<div class="custom-modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) void requestClose(); }}>
+  <div class="custom-modal" bind:this={modalEl} style={customModalStyle} role="dialog" aria-modal="true" aria-label="Custom device entry editor">
     <div class="flex items-center justify-between px-4 py-3 border-b border-surface-200-800">
       <div>
         <h2 class="text-base font-semibold">Custom Device Entries</h2>
@@ -680,16 +953,17 @@
       </div>
       <div class="flex items-center gap-2">
         <button class="btn preset-tonal text-xs px-2 py-1" onclick={() => showHelp = true} title="Custom device entry help">?</button>
-        <button class="text-lg opacity-60 hover:opacity-100 px-2" onclick={onClose} title="Close">✕</button>
+        <button class="text-lg opacity-60 hover:opacity-100 px-2" onclick={() => void requestClose()} title="Close">✕</button>
       </div>
     </div>
 
     {#if loading}
       <div class="p-8 text-sm opacity-60">Loading custom entries…</div>
     {:else}
-      <div class="editor-body">
+      <div class="editor-body" class:vector-focus={vectorFocusActive}>
+        {#if !vectorFocusActive}
         <aside class="entry-list">
-          <button class="btn preset-tonal text-xs w-full py-2" onclick={() => resetClone(initialName)}>+ New custom entry</button>
+          <button class="btn preset-tonal text-xs w-full py-2" onclick={() => void requestResetClone(initialName)}>+ New custom entry</button>
           <div class="flex gap-2 mt-2">
             <button class="btn preset-tonal text-xs flex-1 py-1" disabled={exporting} onclick={startImport} title="Import entries shared by another user">Import…</button>
             <button class="btn preset-tonal text-xs flex-1 py-1" disabled={exporting || exportSelection.size === 0} onclick={exportSelected} title={exportSelection.size === 0 ? "Tick entries below to export them" : "Export ticked entries as a shareable file"}>
@@ -712,10 +986,10 @@
                 />
                 <button
                   class="entry-row {mode === 'update' && originalName === entry.name && (entryKind === 'logic') === logicalEntryIsLogic(entry) ? 'entry-row-active' : ''}"
-                  onclick={() => selectLogical(entry)}
-                  title="Edit entry"
+                  onclick={() => void requestSelectLogical(entry)}
+                  title={`Edit ${entry.name}`}
                 >
-                  <span class="font-mono text-xs font-semibold truncate">{entry.name}</span>
+                  <span class="entry-name font-mono text-xs font-semibold">{entry.name}</span>
                   <span class="text-[11px] opacity-70 truncate">{entry.group} · {entry.database !== 'infoic' ? 'logic vectors' : `${entry.sections.length} programmer section${entry.sections.length === 1 ? '' : 's'}`}</span>
                 </button>
               </div>
@@ -740,9 +1014,10 @@
             </div>
           {/if}
         </aside>
+        {/if}
 
         <div class="editor-right">
-          <main class="editor-main">
+          <main class="editor-main" class:vector-focus-main={vectorFocusActive}>
           {#if importPreview}
             <div class="text-sm font-semibold">Import preview ({importPreview.database}) — {importPath.split(/[\\/]/).pop()}</div>
             <p class="text-[13px] opacity-75 mt-1 leading-relaxed">
@@ -777,6 +1052,7 @@
             {/if}
 
           {:else}
+          {#if !vectorFocusActive}
           {#if fileWarnings.length > 0}
             <div class="notice caution">{#each fileWarnings as w}<div>{w}</div>{/each}</div>
           {/if}
@@ -922,12 +1198,13 @@
               Logic donor selected: {logicPins} pins at {logicVoltage}, {logicRows.length} vector row{logicRows.length === 1 ? "" : "s"} loaded for editing. Change any output cells to X to relax implementation-specific measurements.
             </div>
           {/if}
+          {/if}
 
           {#if entryKind === 'logic'}
             {#if logicDonorLoading}
               <div class="notice info">Loading donor vectors…</div>
             {/if}
-            <LogicVectorEditor bind:rows={logicRows} bind:pinTypes={logicPinTypes} pins={logicPins} voltage={logicVoltage} disabled={saving} />
+            <LogicVectorEditor bind:rows={logicRows} bind:pinTypes={logicPinTypes} bind:expanded={vectorTableExpanded} pins={logicPins} voltage={logicVoltage} disabled={saving} historyKey={logicHistoryKey} />
           {:else}
           <div class="mt-3 border border-surface-200-800 rounded">
             <button class="w-full text-left px-3 py-2 text-xs font-semibold" onclick={() => showAdvanced = !showAdvanced}>
@@ -990,13 +1267,32 @@
                   Delete entry
                 </button>
               {/if}
-              <button class="btn preset-tonal text-sm px-3 py-2 ml-auto" onclick={onClose}>Close</button>
+              <button class="btn preset-tonal text-sm px-3 py-2 ml-auto" onclick={() => void requestClose()}>Close</button>
             {/if}
             </div>
           </div>
         </div>
       </div>
     {/if}
+
+    <button
+      type="button"
+      class="modal-resize-handle"
+      aria-label="Resize custom device entries editor. Drag or use arrow keys. Press Enter to restore the default size."
+      title="Drag to resize. Arrow keys resize (Shift for larger steps); Enter, Space, or double-click restores the default size."
+      onpointerdown={startCustomEditorResize}
+      onpointermove={moveCustomEditorResize}
+      onpointerup={endCustomEditorResize}
+      onpointercancel={endCustomEditorResize}
+      onclick={clickCustomEditorResize}
+      onkeydown={keydownCustomEditorResize}
+    >
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path d="M13 3 3 13" />
+        <path d="M13 8 8 13" />
+        <path d="M13 13h.01" />
+      </svg>
+    </button>
 
     {#if showHelp}
       <div class="help-backdrop" onclick={(e) => { if (e.target === e.currentTarget) showHelp = false; }} role="presentation">
@@ -1008,7 +1304,10 @@
           <div class="space-y-3 text-xs leading-relaxed opacity-85">
             <p>Custom device entries are personal database records. <strong>Memory devices</strong> describe variants that reuse the programming method and pinout of a supported device; they cannot make the programmer support a different chip family. <strong>Logic entries</strong> are test-vector tables for logic ICs and can be created from scratch or copied from a pin-compatible donor.</p>
             <p><strong>Choose memory donors carefully.</strong> Suggestions are ordered by name, memory family, capacity, and package similarity — not by compatibility confidence. Package, pin count, memory class, and capacity should match. Programming settings, pin routing, package flags, and unknown attributes copy unchanged. Start with the expected chip ID zero, perform a careful program/read test, then record the real ID.</p>
-            <p><strong>Logic entries are the vectors.</strong> Cloning is useful for second-source parts and for relaxing implementation-specific outputs with X. Vector rows execute in order without a reset between rows, and the full sequence runs twice for output pull-up/pull-down measurement. Use the in-editor test button to iterate before saving. After a test, mismatches are marked directly in the vector table: Expected remains the editing view, while Measured is a read-only inspection view showing measured low, high, high-impedance (Z), or indeterminate (!) output states. Copied results follow the active view; a trailing `-` marks a mismatch.</p>
+            <p><strong>Logic entries are the vectors.</strong> Cloning is useful for second-source parts and for relaxing implementation-specific outputs with X. Vector rows execute in order without a reset between rows, and the full sequence runs twice for output pull-up/pull-down measurement. Keyboard edits, paste, row/column operations, and pin-role changes can be undone with Ctrl+Z and redone with Ctrl+Y or Ctrl+Shift+Z. Use the in-editor test button to iterate before saving. After a test, mismatches are marked directly in the vector table: Expected remains the editing view, while Measured is a read-only inspection view showing measured low, high, high-impedance (Z), or indeterminate (!) output states. Copied results follow the active view; a trailing `-` marks a mismatch.</p>
+            <p><strong>Vector-table focus mode.</strong> The diagonal-arrow button at the end of the vector toolbar hides entry navigation, metadata fields, and pin definitions so the table can use the available modal width and height. Vector editing, validation, clipboard, undo/redo, and hardware-test controls remain visible; selection, zoom, undo history, and test results are preserved. Use the button or Escape to return to the normal layout — Escape leaves focus mode before it closes the editor.</p>
+            <p><strong>Editor size is adjustable.</strong> Drag the bottom-right grip to resize the modal; the size is remembered across editor sessions and application restarts. Focus the grip and use arrow keys for keyboard resizing (Shift for larger steps). Enter, Space, or double-click restores the adaptive default, as does Settings → Reset layout &amp; font size.</p>
+            <p><strong>Unsaved changes are protected.</strong> Closing the editor, switching entries, starting a new entry, or replacing edited vectors with a donor asks before discarding persistable changes. Pin-role choices are validation aids rather than saved XML data; vector symbols themselves are what the entry stores.</p>
             <p><strong>Using an existing name creates an override.</strong> If a custom entry uses the same name or alias as a built-in device, the custom version takes precedence; the built-in device remains unchanged underneath.</p>
             <p>Your entries live in personal overlay files — custom-infoic.xml for memory devices, custom-logicic.xml for logic vectors — in the per-user data directory. Exact paths are shown at the bottom of the entries list. They merge over whichever built-in database is active, so database updates never overwrite them. Writes are atomic; malformed hand-edits are backed up before modification.</p>
             <p><strong>Sharing entries.</strong> Tick entries in the list and use Export to write shareable overlay files. Import validates before writing: collisions with existing custom entries are refused, while built-in overrides and references to unknown source devices are flagged for confirmation.</p>
@@ -1032,10 +1331,8 @@
   }
   .custom-modal {
     position: relative;
-    width: 100%;
-    max-width: 1120px;
-    height: 100%;
-    max-height: 820px;
+    width: min(1280px, 100%);
+    height: min(880px, 100%);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -1045,11 +1342,49 @@
     color: var(--modal-text-color);
     box-shadow: 0 10px 32px rgba(0, 0, 0, 0.35);
   }
+  .modal-resize-handle {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    z-index: 4;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    appearance: none;
+    background: transparent;
+    color: var(--modal-text-color);
+    opacity: 0.42;
+    cursor: nwse-resize;
+    touch-action: none;
+  }
+  .modal-resize-handle:hover, .modal-resize-handle:focus-visible {
+    opacity: 0.85;
+  }
+  .modal-resize-handle:focus-visible {
+    outline: 2px solid var(--color-primary-500, #3b82f6);
+    outline-offset: 1px;
+    border-radius: 3px;
+  }
+  .modal-resize-handle svg {
+    display: block;
+    width: 16px;
+    height: 16px;
+    margin-left: 2px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+  }
   .editor-body {
     min-height: 0;
     flex: 1;
     display: grid;
     grid-template-columns: 220px minmax(0, 1fr);
+  }
+  .editor-body.vector-focus {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
   .entry-list {
     min-height: 0;
@@ -1073,6 +1408,17 @@
   }
   .entry-row:hover:not(:disabled), .entry-row-active { background: rgba(59, 130, 246, 0.12); }
   .entry-row:disabled { opacity: 0.45; }
+  .entry-name {
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
   .entry-item {
     display: flex;
     align-items: center;
@@ -1123,6 +1469,12 @@
     overflow-y: auto;
     padding: 14px;
   }
+  .editor-main.vector-focus-main {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: 10px;
+  }
   .editor-footer {
     flex: none;
     border-top: 1px solid var(--modal-border-color);
@@ -1140,7 +1492,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 10px 14px;
+    padding: 10px 30px 10px 14px;
   }
   :global(.entry-kind-segment-item) {
     padding: 3px 9px;

@@ -138,6 +138,7 @@ Local CI-equivalent checks (run from repo root):
 | clippy | `cargo clippy --all-targets -- -D warnings` |
 | tests | `cargo test --all --locked` |
 | frontend types | `cd gui && npm run check` |
+| frontend unit tests | `cd gui && npm test` |
 
 ### MSRV & cross-distro verification
 

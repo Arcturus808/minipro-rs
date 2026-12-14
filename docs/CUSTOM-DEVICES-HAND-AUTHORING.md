@@ -11,8 +11,9 @@ deviations. Hand-authoring earns its complexity when you want to:
 
 - write or maintain **several entries** in one pass, in a real text editor;
 - use attribute combinations the editor deliberately does not expose;
-- create **logic IC test-vector entries** (there is no vector editor yet —
-  hand-authoring is currently the *only* way to add custom logic ICs);
+- create or maintain **logic IC test-vector entries** in bulk — the GUI
+  editor covers interactive authoring, while text editing or generation is
+  often better for large vector tables;
 - understand the system well enough to debug why an entry misbehaves.
 
 A note on safety: chip database entries control real voltages on real pins.
@@ -193,9 +194,11 @@ T76 section's structural values into an `INFOIC2PLUS` block or vice versa.
 ## Logic IC entries — `custom-logicic.xml`
 
 Logic entries are simpler than memory entries — the vector table *is* the
-whole device definition — and there is no GUI vector editor yet, so
-hand-authoring is currently the only way to add them. Root element is
-`<logicic>` with a single `<database type="LOGIC">` section:
+whole device definition. The GUI editor is the recommended interactive path
+(scratch creation, donor cloning, paste/spreadsheet-style editing, and
+test-before-save); hand-authoring remains useful for generated or bulk vector
+tables and for understanding the format. Root element is `<logicic>` with a
+single `<database type="LOGIC">` section:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -221,14 +224,17 @@ Anatomy:
 - Symbols: `0`/`1` drive a logic level on an input pin; `L`/`H` expect
   low/high on an output pin; `C` applies a clock pulse; `Z` checks for
   high-impedance; `X` is don't-care/unused; `G` marks the ground pin; `V`
-  marks the supply pin. Pin types must be consistent down each column —
-  inputs accept `0`/`1`/`C`/`X`, outputs accept `L`/`H`/`Z`/`X`, and the
-  `G`/`V` positions are fixed in every row.
-- Authoring strategy: the practical route is cloning by hand — copy the
-  vectors of a pin-compatible part (a second-source 7400 is the canonical
-  case) and adjust the name. Writing vectors from scratch means deriving
-  them from the datasheet truth table, which is exactly as tedious as it
-  sounds; start from the closest vendor entry regardless.
+  marks the supply pin. Input-only columns use `0`/`1`/`C`/`X` and
+  output-only columns use `L`/`H`/`Z`/`X`, but mixed input/output columns
+  are legitimate in vendor-shaped implementation-specific tests. The `G`/`V`
+  positions are fixed in every row; do not mix signal symbols into power
+  columns.
+- Authoring strategy: cloning a pin-compatible part (a second-source 7400 is
+  the canonical case) is safer than starting from nothing. In the GUI, use
+  donor cloning or paste rows into a scratch entry. When hand-authoring,
+  copy the vectors of the closest vendor entry and adjust the name. Writing
+  vectors from scratch means deriving them from the datasheet truth table,
+  which is exactly as tedious as it sounds.
 
 ## The validation workflow — use the GUI as your compiler
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { Segment } from "@skeletonlabs/skeleton-svelte";
   import { isConnected } from "../stores/device";
@@ -10,6 +11,38 @@
     vectorRowsToWire,
     type LogicVectorTestResult,
   } from "../customChips";
+  import {
+    cloneVectorDocument,
+    commitVectorTransaction,
+    deleteVectorRows,
+    duplicateVectorRows,
+    emptyVectorHistory,
+    fitPasteMatrixToSelection,
+    insertVectorRows,
+    neutralVectorCell,
+    newVectorRow,
+    normalizeVectorSelection,
+    parseVectorPasteMatrix,
+    produceVectorDocument,
+    redoVectorTransaction,
+    resizePinTypes,
+    resizeVectorRows,
+    undoVectorTransaction,
+    vectorDocumentsEqual,
+    vectorFillPattern,
+    vectorFillTarget,
+    vectorRowsEqual,
+    vectorSelectionContains,
+    vectorSelectionEdges,
+    vectorSelectionIsFullColumns,
+    vectorSelectionIsFullRows,
+    vectorSelectionIsSingleCell,
+    type VectorCellCoord,
+    type VectorDocument,
+    type VectorFillTarget,
+    type VectorHistory,
+    type VectorSelectionRange,
+  } from "../logicVectorEditing";
 
   type PinType = "input" | "output" | "clock" | "ground" | "vcc" | "mixed" | "unused";
 
@@ -19,12 +52,16 @@
     pins,
     voltage,
     disabled = false,
+    historyKey = "",
+    expanded = $bindable(false),
   }: {
     rows: string[][];
     pinTypes: string[];
     pins: number;
     voltage: string;
     disabled?: boolean;
+    historyKey?: string;
+    expanded?: boolean;
   } = $props();
 
   const VALID_SYMBOLS = new Set(["0", "1", "L", "H", "C", "Z", "X", "G", "V"]);
@@ -50,10 +87,29 @@
     twoPass: boolean;
   };
 
+  type VectorContextMenuState = {
+    x: number;
+    y: number;
+    row: number;
+    col: number;
+    target: "cell" | "row" | "column";
+  };
+
   let activeRow = $state(0);
   let activeCol = $state(0);
+  let selectionAnchorCoord = $state<VectorCellCoord | null>(null);
+  let selectionFocusCoord = $state<VectorCellCoord | null>(null);
+  let selectionKind = $state<"cell" | "rows" | "columns" | "all">("cell");
+  let dragSelecting = $state(false);
+  let rowDragSelecting = $state(false);
+  let columnDragSelecting = $state(false);
+  let fillDragging = $state(false);
+  let fillPreviewTarget = $state<VectorFillTarget | null>(null);
+  let vectorContextMenu = $state<VectorContextMenuState | null>(null);
   let cellSize = $state(26);
   let gridEl: HTMLDivElement | null = null;
+  let vectorContextMenuEl = $state<HTMLDivElement | null>(null);
+  let editorEl: HTMLDivElement | null = null;
   let columnPin = $state(1);
   let columnSymbol = $state("0");
   let editorMessage = $state("");
@@ -66,33 +122,60 @@
   let testResult = $state<LogicVectorTestResult | null>(null);
   let resultView = $state<"expected" | "measured">("expected");
   let testFingerprint = $state("");
+  let vectorHistory = $state.raw<VectorHistory>(emptyVectorHistory());
   let measuredView = $derived(testResult !== null && resultView === "measured");
   let vectorMutationLocked = $derived(disabled || testBusy || measuredView);
+  let canUndo = $derived(!vectorMutationLocked && vectorHistory.undoStack.length > 0);
+  let canRedo = $derived(!vectorMutationLocked && vectorHistory.redoStack.length > 0);
+  let selectionRange = $derived.by(() => {
+    const active = { row: activeRow, col: activeCol };
+    return normalizeVectorSelection(
+      selectionAnchorCoord ?? active,
+      selectionFocusCoord ?? active,
+      rows.length,
+      pins,
+    );
+  });
+  let rowOperationSpan = $derived.by(() => {
+    if (!selectionRange) return { top: activeRow, bottom: activeRow, count: 1 };
+    return {
+      top: selectionRange.top,
+      bottom: selectionRange.bottom,
+      count: selectionRange.bottom - selectionRange.top + 1,
+    };
+  });
+  let lastHistoryKey: string | undefined;
 
   function rowSymbols(col: number): string[] {
     return rows.map((row) => (row[col] ?? "X").toUpperCase());
   }
 
   $effect(() => {
+    if (historyKey !== lastHistoryKey) {
+      lastHistoryKey = historyKey;
+      clearVectorHistory();
+    }
+  });
+
+  $effect(() => {
     if (pins <= 0) return;
     if (pinTypes.length !== pins) {
       const inferred = inferLogicPinTypes(rows, pins);
-      pinTypes = Array.from({ length: pins }, (_, i) => pinTypes[i] ?? inferred[i]);
+      pinTypes = resizePinTypes(pinTypes, pins, (i) => inferred[i]);
+      clearVectorHistory();
     }
   });
 
   $effect(() => {
     if (pins <= 0) return;
     if (rows.length === 0) {
-      rows = [Array.from({ length: pins }, () => "X")];
+      rows = [newVectorRow(pins, pinTypes)];
+      clearVectorHistory();
       return;
     }
     if (rows.some((row) => row.length !== pins)) {
-      rows = rows.map((row) => {
-        const next = row.slice(0, pins);
-        while (next.length < pins) next.push("X");
-        return next;
-      });
+      rows = resizeVectorRows(rows, pins);
+      clearVectorHistory();
     }
   });
 
@@ -148,6 +231,68 @@
     return false;
   }
 
+  function clearVectorHistory() {
+    vectorHistory = emptyVectorHistory();
+    selectionAnchorCoord = null;
+    selectionFocusCoord = null;
+    selectionKind = "cell";
+  }
+
+  function currentVectorDocument(): VectorDocument {
+    return cloneVectorDocument({ rows, pinTypes });
+  }
+
+  function assignVectorDocument(document: VectorDocument) {
+    const cloned = cloneVectorDocument(document);
+    rows = cloned.rows;
+    pinTypes = cloned.pinTypes;
+  }
+
+  function commitDocumentEdit(
+    label: string,
+    recipe: (draft: VectorDocument) => VectorDocument | void,
+    options: { vectorEdit?: boolean } = {},
+  ): boolean {
+    if (disabled) return false;
+    if ((options.vectorEdit ?? true) && vectorMutationBlocked()) return false;
+    const before = currentVectorDocument();
+    const after = produceVectorDocument(before, recipe);
+    if (vectorDocumentsEqual(before, after)) return false;
+    const invalidatesTest = !vectorRowsEqual(before.rows, after.rows);
+    assignVectorDocument(after);
+    vectorHistory = commitVectorTransaction(vectorHistory, { label, before, after, invalidatesTest });
+    if (invalidatesTest) clearTestResult();
+    return true;
+  }
+
+  function commitVectorEdit(label: string, recipe: (draft: VectorDocument) => VectorDocument | void): boolean {
+    return commitDocumentEdit(label, recipe, { vectorEdit: true });
+  }
+
+  function commitPinTypeEdit(label: string, recipe: (draft: VectorDocument) => VectorDocument | void): boolean {
+    return commitDocumentEdit(label, recipe, { vectorEdit: false });
+  }
+
+  function undoEdit() {
+    if (disabled || vectorMutationBlocked()) return;
+    const undone = undoVectorTransaction(vectorHistory);
+    if (!undone) return;
+    vectorHistory = undone.history;
+    assignVectorDocument(undone.document);
+    collapseSelectionToActive();
+    if (undone.entry.invalidatesTest) clearTestResult();
+  }
+
+  function redoEdit() {
+    if (disabled || vectorMutationBlocked()) return;
+    const redone = redoVectorTransaction(vectorHistory);
+    if (!redone) return;
+    vectorHistory = redone.history;
+    assignVectorDocument(redone.document);
+    collapseSelectionToActive();
+    if (redone.entry.invalidatesTest) clearTestResult();
+  }
+
   function replaceCell(row: number, col: number, symbol: string) {
     if (vectorMutationBlocked()) return false;
     const sym = symbol.toUpperCase();
@@ -155,103 +300,476 @@
       editorMessage = `Pin ${col + 1} is ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}; '${sym}' is not valid there. Change the pin role first if this column is intentionally mixed.`;
       return false;
     }
-    rows = rows.map((r, ri) => ri === row ? r.map((c, ci) => ci === col ? sym : c) : r);
+    if ((rows[row]?.[col] ?? "X").toUpperCase() === sym) {
+      editorMessage = "";
+      return true;
+    }
+    if (!commitVectorEdit(`set vector ${row + 1}, pin ${col + 1} to ${sym}`, (draft) => {
+      draft.rows[row][col] = sym;
+    })) return false;
     editorMessage = "";
-    clearTestResult();
     return true;
+  }
+
+  function setCellSelection(row: number, col: number, extend = false) {
+    const target = {
+      row: Math.max(0, Math.min(rows.length - 1, row)),
+      col: Math.max(0, Math.min(pins - 1, col)),
+    };
+    if (extend) {
+      selectionAnchorCoord ??= { row: activeRow, col: activeCol };
+      selectionFocusCoord = target;
+    } else {
+      selectionAnchorCoord = target;
+      selectionFocusCoord = target;
+    }
+    activeRow = target.row;
+    activeCol = target.col;
+    selectionKind = "cell";
+  }
+
+  function collapseSelectionToActive() {
+    const active = { row: activeRow, col: activeCol };
+    selectionAnchorCoord = active;
+    selectionFocusCoord = active;
+    selectionKind = "cell";
+  }
+
+  function selectPastedRectangle(top: number, left: number, bottom: number, right: number) {
+    selectionAnchorCoord = { row: top, col: left };
+    selectionFocusCoord = { row: bottom, col: right };
+    activeRow = bottom;
+    activeCol = right;
+    selectionKind = "cell";
+  }
+
+  function selectRowAt(row: number, extend = false) {
+    const targetRow = Math.max(0, Math.min(rows.length - 1, row));
+    const anchorRow = extend ? (selectionAnchorCoord?.row ?? activeRow) : targetRow;
+    selectionAnchorCoord = { row: anchorRow, col: 0 };
+    selectionFocusCoord = { row: targetRow, col: pins - 1 };
+    activeRow = targetRow;
+    activeCol = 0;
+    selectionKind = "rows";
+  }
+
+  function selectColumnAt(col: number, extend = false) {
+    const targetCol = Math.max(0, Math.min(pins - 1, col));
+    const anchorCol = extend ? (selectionAnchorCoord?.col ?? activeCol) : targetCol;
+    selectionAnchorCoord = { row: 0, col: anchorCol };
+    selectionFocusCoord = { row: rows.length - 1, col: targetCol };
+    activeRow = 0;
+    activeCol = targetCol;
+    selectionKind = "columns";
+  }
+
+  function selectAllVectors() {
+    selectionAnchorCoord = { row: 0, col: 0 };
+    selectionFocusCoord = { row: rows.length - 1, col: pins - 1 };
+    selectionKind = "all";
   }
 
   function advanceCell() {
     if (activeCol + 1 < pins) {
-      activeCol++;
+      setCellSelection(activeRow, activeCol + 1);
     } else if (activeRow + 1 < rows.length) {
-      activeCol = 0;
-      activeRow++;
+      setCellSelection(activeRow + 1, 0);
     }
   }
 
-  function moveActive(dr: number, dc: number) {
-    activeRow = Math.max(0, Math.min(rows.length - 1, activeRow + dr));
-    activeCol = Math.max(0, Math.min(pins - 1, activeCol + dc));
+  function moveActive(dr: number, dc: number, extend = false) {
+    if (extend && selectionKind === "all") return;
+    if (extend && selectionKind === "rows") {
+      if (dr !== 0) selectRowAt(activeRow + dr, true);
+      return;
+    }
+    if (extend && selectionKind === "columns") {
+      if (dc !== 0) selectColumnAt(activeCol + dc, true);
+      return;
+    }
+    setCellSelection(activeRow + dr, activeCol + dc, extend);
+  }
+
+  function handleUndoRedoKeydown(e: KeyboardEvent): boolean {
+    if (disabled || !(e.ctrlKey || e.metaKey)) return false;
+    const lowerKey = e.key.toLowerCase();
+    if (lowerKey === "z") {
+      e.preventDefault();
+      if (e.shiftKey) redoEdit();
+      else undoEdit();
+      return true;
+    }
+    if (lowerKey === "y") {
+      e.preventDefault();
+      redoEdit();
+      return true;
+    }
+    return false;
+  }
+
+  function onEditorKeydown(e: KeyboardEvent) {
+    const target = e.target as HTMLElement | null;
+    if (!target || !editorEl?.contains(target)) return;
+    if (gridEl?.contains(target) || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable) return;
+    handleUndoRedoKeydown(e);
   }
 
   function onGridKeydown(e: KeyboardEvent) {
     if (disabled) return;
     const key = e.key;
-    if (key === "ArrowUp") { e.preventDefault(); moveActive(-1, 0); return; }
-    if (key === "ArrowDown") { e.preventDefault(); moveActive(1, 0); return; }
-    if (key === "ArrowLeft") { e.preventDefault(); moveActive(0, -1); return; }
-    if (key === "ArrowRight") { e.preventDefault(); moveActive(0, 1); return; }
+    const commandKey = e.ctrlKey || e.metaKey;
+    const lowerKey = key.toLowerCase();
+    if (key === "ContextMenu" || (e.shiftKey && key === "F10")) {
+      e.preventDefault();
+      openVectorContextMenuFromKeyboard();
+      return;
+    }
+    if (handleUndoRedoKeydown(e)) return;
+    if (commandKey && lowerKey === "x") {
+      e.preventDefault();
+      void cutSelection();
+      return;
+    }
+    if (commandKey && lowerKey === "c") {
+      e.preventDefault();
+      void copySelection();
+      return;
+    }
+    if (commandKey && lowerKey === "a") {
+      e.preventDefault();
+      selectAllVectors();
+      return;
+    }
+    if (key === " " && (commandKey || e.shiftKey)) {
+      e.preventDefault();
+      if (commandKey && e.shiftKey) selectAllVectors();
+      else if (commandKey) selectColumnAt(activeCol);
+      else selectRowAt(activeRow);
+      return;
+    }
+    if (key === "ArrowUp") { e.preventDefault(); moveActive(-1, 0, e.shiftKey); return; }
+    if (key === "ArrowDown") { e.preventDefault(); moveActive(1, 0, e.shiftKey); return; }
+    if (key === "ArrowLeft") { e.preventDefault(); moveActive(0, -1, e.shiftKey); return; }
+    if (key === "ArrowRight") { e.preventDefault(); moveActive(0, 1, e.shiftKey); return; }
     if (key === "Enter") { e.preventDefault(); moveActive(1, 0); return; }
     if (key === "Tab") { e.preventDefault(); moveActive(0, e.shiftKey ? -1 : 1); return; }
     if (key === "Delete" || key === "Backspace") {
       e.preventDefault();
-      replaceCell(activeRow, activeCol, "X");
+      if (selectionRange) clearSelectionRange(selectionRange);
       return;
     }
+    if (key.length === 1 && (commandKey || e.altKey)) return;
     if (key.length === 1 && /^[01lhzxcgv]$/i.test(key)) {
       e.preventDefault();
       if (replaceCell(activeRow, activeCol, key)) advanceCell();
     }
   }
 
-  function selectCell(row: number, col: number) {
-    activeRow = row;
-    activeCol = col;
+  function selectCell(row: number, col: number, extend = false) {
+    setCellSelection(row, col, extend);
     gridEl?.focus();
   }
 
-  function mutateRows(mutate: (next: string[][]) => string[][]) {
-    if (vectorMutationBlocked()) return;
-    rows = mutate(rows.map((row) => [...row]));
-    clearTestResult();
+  function onCellMouseDown(e: MouseEvent, row: number, col: number) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    selectCell(row, col, e.shiftKey);
+    dragSelecting = true;
+  }
+
+  function onRowHeaderMouseDown(e: MouseEvent, row: number) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    selectRowAt(row, e.shiftKey);
+    gridEl?.focus();
+    rowDragSelecting = true;
+  }
+
+  function onRowHeaderMouseEnter(row: number) {
+    if (rowDragSelecting) selectRowAt(row, true);
+  }
+
+  function onColumnHeaderMouseDown(e: MouseEvent, col: number) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    columnPin = col + 1;
+    selectColumnAt(col, e.shiftKey);
+    gridEl?.focus();
+    columnDragSelecting = true;
+  }
+
+  function onColumnHeaderMouseEnter(col: number) {
+    if (columnDragSelecting) selectColumnAt(col, true);
+  }
+
+  function startFillDrag(e: MouseEvent) {
+    if (e.button !== 0 || vectorMutationLocked) return;
+    e.preventDefault();
+    e.stopPropagation();
+    fillDragging = true;
+    fillPreviewTarget = null;
+    gridEl?.focus();
+  }
+
+  function updateFillPreview(row: number, col: number) {
+    fillPreviewTarget = selectionRange ? vectorFillTarget(selectionRange, row, col) : null;
+  }
+
+  function onCellMouseEnter(row: number, col: number) {
+    if (fillDragging) {
+      updateFillPreview(row, col);
+    } else if (dragSelecting) {
+      setCellSelection(row, col, true);
+    }
+  }
+
+  function commitFillPreview() {
+    const target = fillPreviewTarget;
+    const source = selectionRange;
+    fillPreviewTarget = null;
+    if (!target || !source || vectorMutationBlocked()) return;
+    const pattern = vectorFillPattern(rows, source, target);
+    commitVectorEdit("fill vector pattern", (draft) => {
+      for (let r = 0; r < pattern.length; r++) {
+        for (let c = 0; c < pattern[r].length; c++) {
+          const row = target.top + r;
+          const col = target.left + c;
+          if (vectorSelectionContains(source, row, col)) continue;
+          draft.rows[row][col] = pattern[r][c];
+        }
+      }
+    });
+    selectPastedRectangle(target.top, target.left, target.bottom, target.right);
+  }
+
+  function endDragSelection() {
+    dragSelecting = false;
+    rowDragSelecting = false;
+    columnDragSelecting = false;
+    if (fillDragging) {
+      fillDragging = false;
+      commitFillPreview();
+    }
+  }
+
+  function closeVectorContextMenu(restoreGridFocus = false) {
+    vectorContextMenu = null;
+    if (restoreGridFocus) gridEl?.focus();
+  }
+
+  function vectorContextMenuItems(): HTMLButtonElement[] {
+    return Array.from(vectorContextMenuEl?.querySelectorAll<HTMLButtonElement>(".vector-context-item:not(:disabled)") ?? []);
+  }
+
+  async function focusVectorContextMenu() {
+    await tick();
+    vectorContextMenuEl?.focus();
+  }
+
+  function moveVectorContextMenuFocus(key: "ArrowDown" | "ArrowUp" | "Home" | "End") {
+    const items = vectorContextMenuItems();
+    if (items.length === 0) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    let next = current;
+    if (key === "Home") next = 0;
+    else if (key === "End") next = items.length - 1;
+    else if (key === "ArrowDown") next = current < 0 ? 0 : (current + 1) % items.length;
+    else next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
+    items[next]?.focus();
+  }
+
+  function onVectorContextMenuKeydown(e: KeyboardEvent) {
+    e.stopPropagation();
+    if (e.key === "Tab") {
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeVectorContextMenu(true);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      moveVectorContextMenuFocus(e.key);
+    }
+  }
+
+  function openVectorContextMenuAt(x: number, y: number, row: number, col: number, target: "cell" | "row" | "column") {
+    if (disabled) return;
+    if (target === "cell") {
+      if (selectionRange && vectorSelectionContains(selectionRange, row, col)) {
+        activeRow = row;
+        activeCol = col;
+      } else {
+        setCellSelection(row, col);
+      }
+    } else if (target === "row") {
+      if (selectionRange && vectorSelectionIsFullRows(selectionRange, pins) && row >= selectionRange.top && row <= selectionRange.bottom) {
+        activeRow = row;
+        activeCol = 0;
+      } else {
+        selectRowAt(row);
+      }
+    } else if (selectionRange && vectorSelectionIsFullColumns(selectionRange, rows.length) && col >= selectionRange.left && col <= selectionRange.right) {
+      activeRow = 0;
+      activeCol = col;
+    } else {
+      selectColumnAt(col);
+    }
+    const width = 230;
+    const height = 296;
+    vectorContextMenu = {
+      x: Math.max(4, Math.min(x, window.innerWidth - width - 8)),
+      y: Math.max(4, Math.min(y, window.innerHeight - height - 8)),
+      row,
+      col,
+      target,
+    };
+    void focusVectorContextMenu();
+  }
+
+  function openVectorContextMenu(e: MouseEvent, row: number, col: number, target: "cell" | "row" | "column") {
+    e.preventDefault();
+    e.stopPropagation();
+    openVectorContextMenuAt(e.clientX, e.clientY, row, col, target);
+  }
+
+  function openVectorContextMenuFromKeyboard() {
+    const cell = gridEl?.querySelector<HTMLButtonElement>(`button[data-vector-row="${activeRow}"][data-vector-col="${activeCol}"]`);
+    const rect = cell?.getBoundingClientRect();
+    openVectorContextMenuAt(
+      rect ? rect.left + 4 : window.innerWidth / 2,
+      rect ? rect.bottom + 2 : window.innerHeight / 2,
+      activeRow,
+      activeCol,
+      "cell",
+    );
+  }
+
+  function runVectorContextAction(action: (menu: VectorContextMenuState) => void | Promise<void>) {
+    const menu = vectorContextMenu;
+    closeVectorContextMenu(true);
+    if (menu) void action(menu);
+  }
+
+  function onDocumentMouseDown(e: MouseEvent) {
+    if (!vectorContextMenu) return;
+    const target = e.target as Node | null;
+    if (target && vectorContextMenuEl?.contains(target)) return;
+    closeVectorContextMenu();
+  }
+
+  function cellIsSelected(row: number, col: number): boolean {
+    return selectionRange !== null && vectorSelectionContains(selectionRange, row, col);
+  }
+
+  function cellSelectionEdgeClasses(row: number, col: number): string {
+    if (fillPreviewTarget) return "";
+    const edges = selectionRange ? vectorSelectionEdges(selectionRange, row, col) : null;
+    if (!edges) return "";
+    return [
+      edges.top ? "selection-top" : "",
+      edges.right ? "selection-right" : "",
+      edges.bottom ? "selection-bottom" : "",
+      edges.left ? "selection-left" : "",
+    ].filter(Boolean).join(" ");
+  }
+
+  function fillPreviewClasses(row: number, col: number): string {
+    if (!fillPreviewTarget || !vectorSelectionContains(fillPreviewTarget, row, col)) return "";
+    const edges = vectorSelectionEdges(fillPreviewTarget, row, col);
+    if (!edges) return "";
+    const inSource = selectionRange !== null && vectorSelectionContains(selectionRange, row, col);
+    return [
+      "fill-edge",
+      inSource ? "" : "fill-preview",
+      edges.top ? "fill-top" : "",
+      edges.right ? "fill-right" : "",
+      edges.bottom ? "fill-bottom" : "",
+      edges.left ? "fill-left" : "",
+    ].filter(Boolean).join(" ");
+  }
+
+  function rowHeaderIsSelected(row: number): boolean {
+    return selectionRange !== null && vectorSelectionIsFullRows(selectionRange, pins) && row >= selectionRange.top && row <= selectionRange.bottom;
+  }
+
+  function columnHeaderIsSelected(col: number): boolean {
+    return selectionRange !== null && vectorSelectionIsFullColumns(selectionRange, rows.length) && col >= selectionRange.left && col <= selectionRange.right;
+  }
+
+  function mutateRows(label: string, mutate: (next: string[][]) => string[][]): boolean {
+    return commitVectorEdit(label, (draft) => {
+      draft.rows = mutate(draft.rows);
+    });
   }
 
   function addRow() {
-    mutateRows((next) => [...next, Array.from({ length: pins }, () => "X")]);
-    activeRow = rows.length - 1;
+    if (mutateRows("add row", (next) => [...next, newVectorRow(pins, pinTypes)])) {
+      activeRow = rows.length - 1;
+      collapseSelectionToActive();
+    }
+  }
+
+  function insertRowsAt(index: number, count: number, position: "above" | "below") {
+    const target = Math.max(0, Math.min(rows.length, index));
+    const label = count === 1 ? `insert row ${position}` : `insert ${count} rows ${position}`;
+    if (mutateRows(label, (next) => insertVectorRows(next, pinTypes, pins, target, count))) {
+      activeRow = target;
+      collapseSelectionToActive();
+    }
   }
 
   function insertRow() {
-    mutateRows((next) => {
-      next.splice(activeRow + 1, 0, Array.from({ length: pins }, () => "X"));
-      return next;
-    });
-    activeRow++;
+    insertRowsAt(rowOperationSpan.bottom + 1, rowOperationSpan.count, "below");
   }
 
   function duplicateRow() {
-    mutateRows((next) => {
-      next.splice(activeRow + 1, 0, [...next[activeRow]]);
-      return next;
-    });
-    activeRow++;
+    const span = rowOperationSpan;
+    const label = span.count === 1 ? "duplicate row" : `duplicate ${span.count} selected rows`;
+    if (mutateRows(label, (next) => duplicateVectorRows(next, span.top, span.bottom))) {
+      activeRow = span.bottom + 1;
+      collapseSelectionToActive();
+    }
   }
 
   function deleteRow() {
-    if (rows.length <= 1) return;
-    mutateRows((next) => next.filter((_, i) => i !== activeRow));
-    activeRow = Math.min(activeRow, rows.length - 1);
+    const span = rowOperationSpan;
+    if (span.count >= rows.length) return;
+    const label = span.count === 1 ? "delete row" : `delete ${span.count} selected rows`;
+    const remainingRows = rows.length - span.count;
+    if (mutateRows(label, (next) => deleteVectorRows(next, span.top, span.bottom))) {
+      activeRow = Math.min(span.top, remainingRows - 1);
+      collapseSelectionToActive();
+    }
   }
 
   function moveRow(delta: number) {
     const target = activeRow + delta;
     if (target < 0 || target >= rows.length) return;
-    mutateRows((next) => {
+    if (mutateRows(delta < 0 ? "move row up" : "move row down", (next) => {
       const [row] = next.splice(activeRow, 1);
       next.splice(target, 0, row);
       return next;
-    });
-    activeRow = target;
+    })) {
+      activeRow = target;
+      collapseSelectionToActive();
+    }
   }
 
   function setPinType(pin: number, type: string) {
-    pinTypes = pinTypes.map((t, i) => i === pin ? type : t);
-    editorMessage = `Pin ${pin + 1} marked as ${TYPE_LABELS[type] ?? type}. Existing vector cells were left unchanged; use the column operation if the whole column should be filled.`;
+    if (pinTypes[pin] === type) return;
+    if (commitPinTypeEdit(`mark pin ${pin + 1} as ${TYPE_LABELS[type] ?? type}`, (draft) => {
+      draft.pinTypes[pin] = type;
+    })) {
+      editorMessage = `Pin ${pin + 1} marked as ${TYPE_LABELS[type] ?? type}. Existing vector cells were left unchanged; use the column operation if the whole column should be filled.`;
+    }
   }
 
   function inferAllPinTypes() {
-    pinTypes = inferLogicPinTypes(rows, pins);
+    const inferred = inferLogicPinTypes(rows, pins);
+    commitPinTypeEdit("infer pin roles", (draft) => {
+      draft.pinTypes = [...inferred];
+    });
     editorMessage = "Pin roles inferred from the current vector symbols. Review mixed and power pins before saving.";
   }
 
@@ -263,87 +781,121 @@
       editorMessage = `Pin ${columnPin} is ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}; '${sym}' is not valid there.`;
       return;
     }
-    rows = rows.map((row) => row.map((cell, i) => i === col ? sym : cell));
-    editorMessage = `Set pin ${columnPin} to ${sym} in all rows.`;
-    clearTestResult();
-  }
-
-  function splitPasteLine(line: string): string[] {
-    const delimiter = line.includes("\t") ? "\t" : line.includes(",") ? "," : null;
-    return delimiter
-      ? line.split(delimiter).map((part) => part.trim())
-      : line.trim().split(/\s+/).filter(Boolean);
-  }
-
-  function expandPasteRow(row: string[]): string[] {
-    const out: string[] = [];
-    for (const part of row) {
-      const token = part.trim();
-      if (!token) {
-        out.push("X");
-      } else if (token.length > 1 && /^[01lhczxgv]+$/i.test(token)) {
-        out.push(...[...token]);
-      } else {
-        out.push(token);
-      }
+    if (rows.every((row) => (row[col] ?? "X").toUpperCase() === sym)) {
+      editorMessage = `Pin ${columnPin} is already ${sym} in all rows.`;
+      return;
     }
-    return out;
+    if (commitVectorEdit(`set pin ${columnPin} to ${sym} in all rows`, (draft) => {
+      for (const row of draft.rows) row[col] = sym;
+    })) {
+      editorMessage = "";
+    }
   }
 
   function pasteText(text: string) {
     if (vectorMutationBlocked()) return;
     if (disabled || !text.trim()) return;
-    let matrix = text
-      .replace(/\r/g, "")
-      .split("\n")
-      .filter((line) => line.trim().length > 0)
-      .map(splitPasteLine)
-      .filter((row) => row.length > 0);
+    let matrix = parseVectorPasteMatrix(text, pins);
     if (matrix.length === 0) return;
 
-    const first = matrix[0].map((cell) => cell.toLowerCase());
-    const hasHeader = first[0] === "vec" || first.some((cell) => /^pin\s*\d+$/.test(cell));
-    if (hasHeader) matrix = matrix.slice(1);
-    if (matrix.length === 0) return;
-
-    const sequentialIndexes = matrix.every((row, i) => {
-      const n = parseInt(row[0] ?? "", 10);
-      return Number.isFinite(n) && n === i + 1;
-    });
-    const numberedRows = matrix.every((row) => row.length >= pins + 1) && (hasHeader || sequentialIndexes);
-    if (numberedRows) matrix = matrix.map((row) => row.slice(1));
-    matrix = matrix.map(expandPasteRow);
-
-    const fullRows = matrix.every((row) => row.length >= pins);
-    const startCol = fullRows ? 0 : activeCol;
-    const next = rows.map((row) => [...row]);
-    while (next.length < activeRow + matrix.length) {
-      next.push(Array.from({ length: pins }, () => "X"));
+    const targetSelection = selectionRange && !vectorSelectionIsSingleCell(selectionRange) ? selectionRange : null;
+    const targetCellCount = targetSelection
+      ? (targetSelection.bottom - targetSelection.top + 1) * (targetSelection.right - targetSelection.left + 1)
+      : 0;
+    let startRow = activeRow;
+    let startCol = activeCol;
+    if (targetSelection) {
+      matrix = fitPasteMatrixToSelection(
+        matrix,
+        targetSelection.bottom - targetSelection.top + 1,
+        targetSelection.right - targetSelection.left + 1,
+      );
+      startRow = targetSelection.top;
+      startCol = targetSelection.left;
+    } else if (matrix.every((row) => row.length >= pins)) {
+      startCol = 0;
     }
+    const widestRow = Math.max(...matrix.map((row) => row.length));
 
     let written = 0;
     let unknown = 0;
     let typeMismatch = 0;
     let clipped = false;
-    for (let r = 0; r < matrix.length; r++) {
-      for (let c = 0; c < matrix[r].length; c++) {
-        const targetCol = startCol + c;
-        if (targetCol >= pins) { clipped = true; continue; }
-        let sym = (matrix[r][c][0] ?? "X").toUpperCase();
-        if (!VALID_SYMBOLS.has(sym)) {
-          unknown++;
-          sym = "X";
-        }
-        if (!validLogicSymbolForRole(pinTypes[targetCol], sym)) typeMismatch++;
-        next[activeRow + r][targetCol] = sym;
-        written++;
+    commitVectorEdit("paste vector data", (draft) => {
+      while (draft.rows.length < startRow + matrix.length) {
+        draft.rows.push(newVectorRow(pins, draft.pinTypes));
       }
+      for (let r = 0; r < matrix.length; r++) {
+        for (let c = 0; c < matrix[r].length; c++) {
+          const targetCol = startCol + c;
+          if (targetCol >= pins) { clipped = true; continue; }
+          const token = matrix[r][c];
+          if (!token) continue;
+          let sym = (token[0] ?? "X").toUpperCase();
+          if (!VALID_SYMBOLS.has(sym)) {
+            unknown++;
+            sym = "X";
+          }
+          if (!validLogicSymbolForRole(pinTypes[targetCol], sym)) typeMismatch++;
+          draft.rows[startRow + r][targetCol] = sym;
+          written++;
+        }
+      }
+    });
+    const bottomRow = Math.min(rows.length - 1, startRow + matrix.length - 1);
+    const rightCol = Math.min(pins - 1, startCol + widestRow - 1);
+    selectPastedRectangle(startRow, startCol, bottomRow, rightCol);
+    const pasteWarnings: string[] = [];
+    if (unknown) pasteWarnings.push(`${unknown} unknown symbol${unknown === 1 ? "" : "s"} became X`);
+    if (typeMismatch) pasteWarnings.push(`${typeMismatch} conflict${typeMismatch === 1 ? "" : "s"} with pin roles`);
+    if (clipped) pasteWarnings.push("extra columns were clipped");
+    if (targetSelection && written < targetCellCount) {
+      const unchanged = targetCellCount - written;
+      pasteWarnings.push(`${unchanged} selected cell${unchanged === 1 ? "" : "s"} left unchanged`);
     }
-    rows = next;
-    activeRow = Math.min(rows.length - 1, activeRow + matrix.length - 1);
-    activeCol = Math.min(pins - 1, startCol + Math.max(...matrix.map((row) => row.length)) - 1);
-    editorMessage = `${numberedRows ? "Ignored the vector-number column. " : ""}Pasted ${written} cell${written === 1 ? "" : "s"}${unknown ? `; ${unknown} unknown symbol${unknown === 1 ? "" : "s"} became X` : ""}${typeMismatch ? `; ${typeMismatch} conflict${typeMismatch === 1 ? "" : "s"} with pin roles` : ""}${clipped ? "; extra columns were clipped" : ""}.`;
-    clearTestResult();
+    editorMessage = pasteWarnings.length > 0
+      ? `Pasted ${written} cell${written === 1 ? "" : "s"}; ${pasteWarnings.join("; ")}.`
+      : "";
+  }
+
+  function pasteTextAsNewRows(text: string) {
+    if (vectorMutationBlocked()) return;
+    if (disabled || !text.trim()) return;
+    const matrix = parseVectorPasteMatrix(text, pins);
+    if (matrix.length === 0) return;
+
+    const insertAt = (selectionRange?.bottom ?? activeRow) + 1;
+    let written = 0;
+    let unknown = 0;
+    let typeMismatch = 0;
+    let clipped = false;
+    commitVectorEdit("paste vector data as new rows", (draft) => {
+      const inserted = matrix.map(() => newVectorRow(pins, draft.pinTypes));
+      draft.rows.splice(insertAt, 0, ...inserted);
+      for (let r = 0; r < matrix.length; r++) {
+        for (let c = 0; c < matrix[r].length; c++) {
+          if (c >= pins) { clipped = true; continue; }
+          const token = matrix[r][c];
+          if (!token) continue;
+          let sym = (token[0] ?? "X").toUpperCase();
+          if (!VALID_SYMBOLS.has(sym)) {
+            unknown++;
+            sym = "X";
+          }
+          if (!validLogicSymbolForRole(pinTypes[c], sym)) typeMismatch++;
+          draft.rows[insertAt + r][c] = sym;
+          written++;
+        }
+      }
+    });
+    selectPastedRectangle(insertAt, 0, insertAt + matrix.length - 1, pins - 1);
+    const pasteWarnings: string[] = [];
+    if (unknown) pasteWarnings.push(`${unknown} unknown symbol${unknown === 1 ? "" : "s"} became X`);
+    if (typeMismatch) pasteWarnings.push(`${typeMismatch} conflict${typeMismatch === 1 ? "" : "s"} with pin roles`);
+    if (clipped) pasteWarnings.push("extra columns were clipped");
+    editorMessage = pasteWarnings.length > 0
+      ? `Inserted ${matrix.length} vector row${matrix.length === 1 ? "" : "s"}; ${pasteWarnings.join("; ")}.`
+      : "";
   }
 
   function onPaste(e: ClipboardEvent) {
@@ -359,6 +911,14 @@
     }
   }
 
+  async function pasteClipboardAsNewRows() {
+    try {
+      pasteTextAsNewRows(await invoke<string>("plugin:clipboard-manager|read_text"));
+    } catch (e) {
+      editorMessage = `Could not read the clipboard: ${e}`;
+    }
+  }
+
   function flashRowsCopied() {
     rowsCopied = true;
     clearTimeout(rowsCopyTimer);
@@ -369,6 +929,65 @@
     resultsCopied = true;
     clearTimeout(resultsCopyTimer);
     resultsCopyTimer = setTimeout(() => (resultsCopied = false), 1500);
+  }
+
+  function selectionAsTsv(selection: VectorSelectionRange): string {
+    return rows.slice(selection.top, selection.bottom + 1)
+      .map((row) => row.slice(selection.left, selection.right + 1).join("\t"))
+      .join("\n");
+  }
+
+  async function writeSelectionClipboard(text: string): Promise<boolean> {
+    try {
+      await invoke("plugin:clipboard-manager|write_text", { text });
+      return true;
+    } catch (e) {
+      editorMessage = `Could not copy the selection: ${e}`;
+      return false;
+    }
+  }
+
+  async function copySelection() {
+    if (!selectionRange) return;
+    await writeSelectionClipboard(selectionAsTsv(selectionRange));
+  }
+
+  function fillSelectionWithX() {
+    const selection = selectionRange;
+    if (!selection || vectorMutationBlocked()) return;
+    const single = vectorSelectionIsSingleCell(selection);
+    commitVectorEdit(
+      single ? `set vector ${selection.top + 1}, pin ${selection.left + 1} to X` : "fill selected vector cells with X",
+      (draft) => {
+        for (let row = selection.top; row <= selection.bottom; row++) {
+          for (let col = selection.left; col <= selection.right; col++) {
+            draft.rows[row][col] = "X";
+          }
+        }
+      },
+    );
+  }
+
+  function clearSelectionRange(selection: VectorSelectionRange): boolean {
+    const single = vectorSelectionIsSingleCell(selection);
+    return commitVectorEdit(
+      single ? `clear vector ${selection.top + 1}, pin ${selection.left + 1}` : "clear selected vector cells",
+      (draft) => {
+        for (let row = selection.top; row <= selection.bottom; row++) {
+          for (let col = selection.left; col <= selection.right; col++) {
+            draft.rows[row][col] = neutralVectorCell(draft.pinTypes[col]);
+          }
+        }
+      },
+    );
+  }
+
+  async function cutSelection() {
+    const selection = selectionRange;
+    if (!selection || vectorMutationBlocked()) return;
+    if (await writeSelectionClipboard(selectionAsTsv(selection))) {
+      clearSelectionRange(selection);
+    }
   }
 
   async function copyRows() {
@@ -548,13 +1167,15 @@
   let dipSvgHeight = $derived(dipRowCount * DIP_ROW_PITCH);
 </script>
 
-<div class="logic-vector-editor">
+<svelte:document onkeydown={onEditorKeydown} onmouseup={endDragSelection} onmousedown={onDocumentMouseDown} />
+
+<div class="logic-vector-editor" class:vector-expanded={expanded} role="group" aria-label="Logic vector editor" bind:this={editorEl}>
   <details class="semantics-note">
     <summary>How logic vectors execute</summary>
     <div class="space-y-1">
       <p>Each row applies its input symbols, pulses any C pins, then measures output symbols. There is no reset between rows: sequential logic state persists into the next row.</p>
       <p>The programmer runs the complete sequence twice — once with output pull-ups and once with pull-downs to detect Z — so stateful tests must also pass when the second pass starts from the first pass's end state.</p>
-      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Paste TSV/CSV spreadsheet rows with Ctrl+V. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
+      <p>Keyboard entry: click a cell, then press 0, 1, L, H, X, Z, C, G, or V to set it and advance. Drag or Shift+click to select a rectangle; Shift+Arrow extends, Shift+Space selects a row, Ctrl+Space selects a column, and Ctrl+A selects all. Ctrl+C copies the selected rectangle; Ctrl+X cuts it; Copy table copies everything. Delete clears the selection, preserving power-pin constants. Paste TSV/CSV spreadsheet rows with Ctrl+V; a single copied cell fills the selected rectangle, and exact-size multiples tile. Right-click the grid, or press Shift+F10 or the Menu key, for clipboard, paste, row, fill, and selection actions. Row insert/duplicate/delete operations act on every vector row intersected by the selection and disclose the count when multiple rows are affected. Paste as new rows below inserts complete rows below the selection aligned to pin 1; missing trailing cells use neutral power-safe symbols. Fill selection with X is literal, unlike Delete. Drag the lower-right fill handle to repeat the selected pattern across the previewed bounding rectangle, including diagonally in both dimensions; the original selection remains unchanged. Ctrl+Z undoes edits and Ctrl+Y or Ctrl+Shift+Z redoes them. Pin roles guide validation but are not stored in the XML — the vector symbols themselves are the saved data.</p>
     </div>
   </details>
 
@@ -626,22 +1247,74 @@
 
     <section class="vector-table-panel" aria-label="Vector table">
       <div class="vector-toolbar">
+        <button
+          type="button"
+          class="btn preset-tonal text-xs py-1 history-button"
+          disabled={!canUndo}
+          aria-label={canUndo ? `Undo ${vectorHistory.undoStack.at(-1)?.label}` : "Nothing to undo"}
+          title={canUndo ? `Undo ${vectorHistory.undoStack.at(-1)?.label} (Ctrl+Z)` : "Nothing to undo"}
+          onclick={undoEdit}
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 14 4 9l5-5" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 9h10a6 6 0 0 1 0 12h-3" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="btn preset-tonal text-xs py-1 history-button"
+          disabled={!canRedo}
+          aria-label={canRedo ? `Redo ${vectorHistory.redoStack.at(-1)?.label}` : "Nothing to redo"}
+          title={canRedo ? `Redo ${vectorHistory.redoStack.at(-1)?.label} (Ctrl+Y or Ctrl+Shift+Z)` : "Nothing to redo"}
+          onclick={redoEdit}
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+            <path stroke-linecap="round" stroke-linejoin="round" d="m15 14 5-5-5-5" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M20 9H10a6 6 0 0 0 0 12h3" />
+          </svg>
+        </button>
+        <span class="toolbar-separator"></span>
         <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked} onclick={addRow}>Add row</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked} onclick={insertRow}>Insert</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked} onclick={duplicateRow}>Duplicate</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked || rows.length <= 1} onclick={deleteRow}>Delete</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked || activeRow === 0} onclick={() => moveRow(-1)}>Up</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1" disabled={vectorMutationLocked || activeRow >= rows.length - 1} onclick={() => moveRow(1)}>Down</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title={rowOperationSpan.count === 1 ? "Insert blank row below active row" : `Insert ${rowOperationSpan.count} blank rows below selected rows`} disabled={vectorMutationLocked} onclick={insertRow}>Ins</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title={rowOperationSpan.count === 1 ? "Duplicate active row below" : `Duplicate ${rowOperationSpan.count} selected rows below`} disabled={vectorMutationLocked} onclick={duplicateRow}>Dup</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title={rowOperationSpan.count >= rows.length ? "At least one vector row must remain" : rowOperationSpan.count === 1 ? "Delete active row" : `Delete ${rowOperationSpan.count} selected rows`} disabled={vectorMutationLocked || rowOperationSpan.count >= rows.length} onclick={deleteRow}>Del</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Move active vector row up" disabled={vectorMutationLocked || activeRow === 0} onclick={() => moveRow(-1)}>Row ↑</button>
+        <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Move active vector row down" disabled={vectorMutationLocked || activeRow >= rows.length - 1} onclick={() => moveRow(1)}>Row ↓</button>
         <span class="toolbar-separator"></span>
         <button type="button" class="btn preset-tonal text-xs px-2 py-1" title="Paste vector data from the clipboard" disabled={vectorMutationLocked} onclick={pasteClipboard}>Paste</button>
-        <button type="button" class="btn preset-tonal text-xs px-2 py-1 flex items-center justify-center gap-1 copy-tsv-button" disabled={disabled} onclick={copyRows}>
-          {#if rowsCopied}
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
-            Copied
-          {:else}
-            Copy TSV
-          {/if}
-        </button>
+        <div class="toolbar-end-group">
+          <button type="button" class="btn preset-tonal text-xs px-2 py-1 flex items-center justify-center gap-1 copy-tsv-button" title="Copy the entire vector table in spreadsheet-compatible format" disabled={disabled} onclick={copyRows}>
+            {#if rowsCopied}
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+              Copied
+            {:else}
+              Copy table
+            {/if}
+          </button>
+          <span class="toolbar-separator"></span>
+          <button
+            type="button"
+            class="btn preset-tonal text-xs py-1 history-button"
+            aria-pressed={expanded}
+            aria-label={expanded ? "Restore normal vector table layout" : "Expand vector table workspace"}
+            title={expanded ? "Restore normal vector table layout" : "Expand vector table workspace"}
+            onclick={() => expanded = !expanded}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+              {#if expanded}
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 14h6v6" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M20 10h-6V4" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="m14 10 7-7" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="m10 14-7 7" />
+              {:else}
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 3h6v6" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 21H3v-6" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="m21 3-7 7" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="m3 21 7-7" />
+              {/if}
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="column-operation">
@@ -676,31 +1349,64 @@
         aria-label={measuredView ? "Measured logic test results, read-only" : "Editable logic test vectors"}
         onkeydown={onGridKeydown}
         onpaste={onPaste}
+        oncontextmenu={(e) => e.preventDefault()}
+        onscroll={() => closeVectorContextMenu()}
       >
         <table class="vector-editor-table" style="--cell-size: {cellSize}px;">
           <thead>
             <tr>
               <th class="vector-row-header">Vec</th>
               {#each Array(pins) as _, col}
-                <th class="vector-pin-header" title={`Pin ${col + 1}: ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}`} onclick={() => columnPin = col + 1}>{col + 1}</th>
+                <th
+                  class="vector-pin-header"
+                  class:header-selected={columnHeaderIsSelected(col)}
+                  title={`Pin ${col + 1}: ${TYPE_LABELS[pinTypes[col]] ?? "mixed"}; click to select column`}
+                  onmousedown={(e) => onColumnHeaderMouseDown(e, col)}
+                  onmouseenter={() => onColumnHeaderMouseEnter(col)}
+                  oncontextmenu={(e) => openVectorContextMenu(e, 0, col, "column")}
+                >{col + 1}</th>
               {/each}
             </tr>
           </thead>
           <tbody>
             {#each rows as row, rowIndex}
               <tr>
-                <th class="vector-row-header" class:row-active={rowIndex === activeRow}>{rowIndex + 1}</th>
+                <th
+                  class="vector-row-header"
+                  class:row-active={rowIndex === activeRow}
+                  class:header-selected={rowHeaderIsSelected(rowIndex)}
+                  title={`Select vector row ${rowIndex + 1}`}
+                  onmousedown={(e) => onRowHeaderMouseDown(e, rowIndex)}
+                  onmouseenter={() => onRowHeaderMouseEnter(rowIndex)}
+                  oncontextmenu={(e) => openVectorContextMenu(e, rowIndex, 0, "row")}
+                >{rowIndex + 1}</th>
                 {#each row as cell, colIndex}
                   <td>
                     <button
                       type="button"
                       tabindex="-1"
-                      class="vector-cell {symbolClass(rowIndex, colIndex)}"
+                      data-vector-row={rowIndex}
+                      data-vector-col={colIndex}
+                      class="vector-cell {symbolClass(rowIndex, colIndex)} {cellSelectionEdgeClasses(rowIndex, colIndex)} {fillPreviewClasses(rowIndex, colIndex)}"
+                      class:cell-selected={cellIsSelected(rowIndex, colIndex)}
                       class:cell-active={rowIndex === activeRow && colIndex === activeCol}
+                      class:fill-handle-cell={selectionRange !== null && rowIndex === selectionRange.bottom && colIndex === selectionRange.right && !vectorMutationLocked}
                       disabled={disabled}
                       title={testCellTitle(rowIndex, colIndex)}
-                      onclick={() => selectCell(rowIndex, colIndex)}
-                    >{displayCell(rowIndex, colIndex)}</button>
+                      onmousedown={(e) => onCellMouseDown(e, rowIndex, colIndex)}
+                      onmouseenter={() => onCellMouseEnter(rowIndex, colIndex)}
+                      oncontextmenu={(e) => openVectorContextMenu(e, rowIndex, colIndex, "cell")}
+                    >
+                      {displayCell(rowIndex, colIndex)}
+                      {#if selectionRange && rowIndex === selectionRange.bottom && colIndex === selectionRange.right && !vectorMutationLocked}
+                        <span
+                          class="vector-fill-handle"
+                          role="presentation"
+                          title="Drag to repeat the selected pattern"
+                          onmousedown={startFillDrag}
+                        ></span>
+                      {/if}
+                    </button>
                   </td>
                 {/each}
               </tr>
@@ -708,6 +1414,55 @@
           </tbody>
         </table>
       </div>
+
+      {#if vectorContextMenu}
+        <div
+          bind:this={vectorContextMenuEl}
+          class="vector-context-menu"
+          style="left: {vectorContextMenu.x}px; top: {vectorContextMenu.y}px;"
+          role="menu"
+          tabindex="-1"
+          aria-label="Vector editing actions"
+          onkeydown={onVectorContextMenuKeydown}
+          oncontextmenu={(e) => e.preventDefault()}
+        >
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked} onclick={() => runVectorContextAction(() => cutSelection())}>
+            <span>Cut</span><span class="vector-context-shortcut">Ctrl+X</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={disabled} onclick={() => runVectorContextAction(() => copySelection())}>
+            <span>Copy</span><span class="vector-context-shortcut">Ctrl+C</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked} onclick={() => runVectorContextAction(() => pasteClipboard())}>
+            <span>Paste overwrite</span><span class="vector-context-shortcut">Ctrl+V</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => pasteClipboardAsNewRows())}>
+            <span>Paste as new rows below</span>
+          </button>
+          <div class="vector-context-separator" role="separator"></div>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => insertRowsAt(rowOperationSpan.top, rowOperationSpan.count, "above"))}>
+            <span>{rowOperationSpan.count === 1 ? "Insert row above" : `Insert ${rowOperationSpan.count} rows above`}</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => insertRowsAt(rowOperationSpan.bottom + 1, rowOperationSpan.count, "below"))}>
+            <span>{rowOperationSpan.count === 1 ? "Insert row below" : `Insert ${rowOperationSpan.count} rows below`}</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked || vectorContextMenu.target === "column"} onclick={() => runVectorContextAction(() => duplicateRow())}>
+            <span>{rowOperationSpan.count === 1 ? "Duplicate active row" : `Duplicate ${rowOperationSpan.count} selected rows`}</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" title={rowOperationSpan.count >= rows.length ? "At least one vector row must remain" : undefined} disabled={vectorMutationLocked || vectorContextMenu.target === "column" || rowOperationSpan.count >= rows.length} onclick={() => runVectorContextAction(() => deleteRow())}>
+            <span>{rowOperationSpan.count === 1 ? "Delete active row" : `Delete ${rowOperationSpan.count} selected rows`}</span>
+          </button>
+          <div class="vector-context-separator" role="separator"></div>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorMutationLocked} onclick={() => runVectorContextAction(() => fillSelectionWithX())}>
+            <span>Fill selection with X</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorContextMenu.target === "column"} onclick={() => runVectorContextAction((menu) => selectRowAt(menu.row))}>
+            <span>Select row</span><span class="vector-context-shortcut">Shift+Space</span>
+          </button>
+          <button type="button" role="menuitem" class="vector-context-item" disabled={vectorContextMenu.target === "row"} onclick={() => runVectorContextAction((menu) => selectColumnAt(menu.col))}>
+            <span>Select column</span><span class="vector-context-shortcut">Ctrl+Space</span>
+          </button>
+        </div>
+      {/if}
 
       <div class="test-row">
         <button
@@ -790,6 +1545,10 @@
     gap: 8px;
     min-width: 0;
   }
+  .logic-vector-editor.vector-expanded {
+    flex: 1;
+    min-height: 0;
+  }
   .semantics-note {
     border: 1px solid var(--caution-border);
     background: var(--caution-bg);
@@ -809,6 +1568,21 @@
     grid-template-columns: 305px minmax(0, 1fr);
     gap: 10px;
     min-width: 0;
+  }
+  .vector-expanded .logic-editor-columns {
+    flex: 1;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .vector-expanded .pin-definition-panel {
+    display: none;
+  }
+  .vector-expanded .vector-table-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
   }
   .pin-definition-panel, .vector-table-panel {
     min-width: 0;
@@ -884,14 +1658,38 @@
     gap: 5px;
     margin-bottom: 6px;
   }
+  .vector-toolbar {
+    gap: 4px;
+  }
+  .vector-toolbar .btn:not(.history-button) {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+  .toolbar-end-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
   .toolbar-separator {
     width: 1px;
     height: 18px;
     background: var(--modal-border-color);
     margin: 0 2px;
   }
+  .history-button {
+    width: 29px;
+    min-width: 29px;
+    padding-left: 0;
+    padding-right: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
   .column-operation {
     font-size: 11px;
+  }
+  .column-operation > span:not(.toolbar-separator) {
     opacity: 0.85;
   }
   .column-operation select {
@@ -927,14 +1725,21 @@
     border-radius: 5px;
     outline: none;
   }
+  .vector-expanded .vector-grid-scroll {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+  }
   .vector-grid-scroll:focus {
     border-color: var(--color-primary-500, #3b82f6);
   }
   .vector-editor-table {
+    width: max-content;
     border-collapse: separate;
     border-spacing: 0;
     font-family: "Hack", "Consolas", monospace;
     font-size: calc(var(--cell-size) * 0.42);
+    user-select: none;
   }
   .vector-pin-header, .vector-row-header {
     position: sticky;
@@ -958,17 +1763,30 @@
     border-right: 1px solid var(--modal-border-color);
   }
   thead .vector-row-header {
+    top: 0;
     z-index: 4;
   }
   tbody .vector-row-header {
     border-bottom: 1px solid rgba(128, 128, 128, 0.15);
+    cursor: pointer;
   }
   .row-active {
     color: var(--color-primary-500, #3b82f6);
   }
+  .header-selected {
+    background: rgba(59, 130, 246, 0.18);
+    color: var(--color-primary-500, #3b82f6);
+  }
+  .vector-editor-table td {
+    padding: 0;
+    line-height: 0;
+  }
   .vector-cell {
-    width: var(--cell-size);
-    height: calc(var(--cell-size) * 0.86);
+    display: block;
+    box-sizing: border-box;
+    position: relative;
+    width: calc(var(--cell-size) + 4px);
+    height: var(--cell-size);
     padding: 0;
     border: 1px solid rgba(128, 128, 128, 0.14);
     background: transparent;
@@ -979,6 +1797,101 @@
   }
   .vector-cell:hover {
     border-color: var(--color-primary-500, #3b82f6);
+  }
+  .vector-cell.cell-selected {
+    background-image: linear-gradient(rgba(59, 130, 246, 0.22), rgba(59, 130, 246, 0.22));
+  }
+  .vector-cell.cell-selected::after {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    box-sizing: border-box;
+    border: 0 solid var(--color-primary-500, #3b82f6);
+    pointer-events: none;
+  }
+  .vector-cell.selection-top::after { border-top-width: 2px; }
+  .vector-cell.selection-right::after { border-right-width: 2px; }
+  .vector-cell.selection-bottom::after { border-bottom-width: 2px; }
+  .vector-cell.selection-left::after { border-left-width: 2px; }
+  .vector-cell.fill-preview {
+    background-image: linear-gradient(rgba(59, 130, 246, 0.12), rgba(59, 130, 246, 0.12));
+  }
+  .vector-cell.fill-edge::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    box-sizing: border-box;
+    border: 0 dashed var(--color-primary-500, #3b82f6);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .vector-cell.fill-top::before { border-top-width: 2px; }
+  .vector-cell.fill-right::before { border-right-width: 2px; }
+  .vector-cell.fill-bottom::before { border-bottom-width: 2px; }
+  .vector-cell.fill-left::before { border-left-width: 2px; }
+  .fill-handle-cell {
+    z-index: 2;
+  }
+  .vector-fill-handle {
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    width: 7px;
+    height: 7px;
+    box-sizing: border-box;
+    background: var(--color-primary-500, #3b82f6);
+    border: 1px solid var(--bg-color, #fff);
+    cursor: crosshair;
+    z-index: 3;
+  }
+  .vector-context-menu {
+    position: fixed;
+    z-index: 100;
+    width: 230px;
+    box-sizing: border-box;
+    padding: 4px;
+    border: 1px solid var(--modal-border-color);
+    border-radius: 6px;
+    background: var(--bg-color);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    outline: none;
+  }
+  .vector-context-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 5px 7px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 11px;
+    line-height: 1.3;
+    text-align: left;
+    cursor: pointer;
+  }
+  .vector-context-item:hover:not(:disabled),
+  .vector-context-item:focus-visible:not(:disabled) {
+    background: rgba(59, 130, 246, 0.16);
+  }
+  .vector-context-item:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .vector-context-shortcut {
+    flex: none;
+    margin-left: auto;
+    opacity: 0.55;
+    font-size: 10px;
+  }
+  .vector-context-separator {
+    height: 1px;
+    margin: 4px 5px;
+    background: var(--modal-border-color);
   }
   .cell-active {
     outline: 2px solid var(--color-primary-500, #3b82f6);
@@ -992,6 +1905,7 @@
   .cell-ignore { opacity: 0.58; }
   .cell-invalid {
     background: rgba(220, 38, 38, 0.18);
+    box-shadow: inset 0 0 0 2px rgba(220, 38, 38, 0.72);
     color: #dc2626;
     font-weight: 700;
   }
