@@ -389,6 +389,15 @@ selection carries the same kind prefix across IPC (an internal ASCII unit
 separator encoding); a bare name would export same-named entries from both
 overlays even when only one sidebar row was ticked.
 
+Long entry names are handled by wrapping/clamping the primary name to two
+lines (`overflow-wrap: anywhere` is required for unbroken part-number-like
+strings) plus a full-name row tooltip. Do not replace this with horizontal
+sidebar scrolling: panning a navigation list hides row starts/checkboxes and
+makes similarly prefixed entries harder to scan. A continuously draggable
+entry-sidebar splitter was deliberately deferred after vector focus mode and
+whole-modal resizing; revisit it only if two-line wrapping plus tooltips
+proves insufficient in real use.
+
 Vector editor invariants:
 
 - Pin roles are editing guidance only, never persisted. Infer them from

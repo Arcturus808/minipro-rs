@@ -240,6 +240,12 @@ the main window does not discard a larger stored preference. This sizing is
 shared by memory, logic, import-preview, normal, and focus layouts and never
 participates in dirty snapshots.
 
+The fixed-width entry sidebar handles long primary names by wrapping them to
+at most two lines and exposing the full name in the row tooltip. Horizontal
+scrolling and a continuously draggable sidebar splitter are deliberate
+non-goals for now: the former is poor navigation ergonomics, while focus mode
+and whole-modal resizing already cover the workspace-pressure use cases.
+
 Pin roles in the vector editor (input/output/clock/GND/VCC/mixed/ignore)
 are editing affordances only and are deliberately NOT persisted in XML —
 the vector symbols themselves carry directions row-by-row, and vendor data

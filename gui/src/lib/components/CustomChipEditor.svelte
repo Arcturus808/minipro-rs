@@ -987,9 +987,9 @@
                 <button
                   class="entry-row {mode === 'update' && originalName === entry.name && (entryKind === 'logic') === logicalEntryIsLogic(entry) ? 'entry-row-active' : ''}"
                   onclick={() => void requestSelectLogical(entry)}
-                  title="Edit entry"
+                  title={`Edit ${entry.name}`}
                 >
-                  <span class="font-mono text-xs font-semibold truncate">{entry.name}</span>
+                  <span class="entry-name font-mono text-xs font-semibold">{entry.name}</span>
                   <span class="text-[11px] opacity-70 truncate">{entry.group} · {entry.database !== 'infoic' ? 'logic vectors' : `${entry.sections.length} programmer section${entry.sections.length === 1 ? '' : 's'}`}</span>
                 </button>
               </div>
@@ -1408,6 +1408,17 @@
   }
   .entry-row:hover:not(:disabled), .entry-row-active { background: rgba(59, 130, 246, 0.12); }
   .entry-row:disabled { opacity: 0.45; }
+  .entry-name {
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
   .entry-item {
     display: flex;
     align-items: center;
