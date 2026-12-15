@@ -23,6 +23,7 @@
     "@skeletonlabs/skeleton-svelte": "^1.0.0",
     "@sveltejs/vite-plugin-svelte": "^5.1.1",
     "@tailwindcss/vite": "^4.0.0",
+    "@tauri-apps/cli": "2.13.1",
     "@tsconfig/svelte": "^5.0.8",
     "svelte": "^5.56.2",
     "svelte-check": "^4.7.8",

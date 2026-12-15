@@ -208,7 +208,7 @@ release pipeline remains the authority on packaging.
    Settings → Privacy → Mask serial number + a fake value; TUI:
    `MINIPRO_SERIAL_OVERRIDE=<same fake>` (canonical:
    `K7M4Q9X2T6V8P3R5W1Z0HABC`, also the GUI's built-in default). Build
-   the bumped binaries first (`cargo tauri build` for the GUI exe,
+   the bumped binaries first (`npm run tauri -- build` for the GUI exe,
    `cargo build --release -p minipro-tui` for the TUI) so the rendered
    version matches the tag. View each PNG before folding it into the
    release commit to confirm a fake serial is displayed — a real serial
@@ -369,8 +369,8 @@ git push github vX.Y.Z        # Immediate — triggers GitHub Actions right away
 
 The version badge in the GUI reads from `gui/package.json` at Vite build
 time. If you bump `package.json` but only run `cargo build --release`
-(without `cargo tauri build`), the stale embedded frontend persists. Always
-run `cargo tauri build` after any frontend or version change.
+(without `npm run tauri -- build`), the stale embedded frontend persists. Always
+run `npm run tauri -- build` after any frontend or version change.
 
 ## Testing installers on a dev machine — clean up afterward
 

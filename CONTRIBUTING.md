@@ -42,7 +42,7 @@ The GUI uses Tauri v2 + Svelte 5. A full build embeds the frontend into the Rust
 ```sh
 cd gui
 npm ci --ignore-scripts
-cargo tauri build
+npm run tauri -- build
 # Binary: gui/src-tauri/target/release/minipro-gui.exe
 ```
 
@@ -59,7 +59,7 @@ For full dev iteration with the Rust backend (slower, but Tauri commands work):
 ```sh
 cd gui
 npm ci --ignore-scripts
-cargo tauri dev
+npm run tauri -- dev
 ```
 
 To exercise the GUI without a programmer attached, use Settings →
@@ -95,13 +95,13 @@ If you changed any `.svelte`, `.ts`, `.css`, or `.html` file, also run:
 
 ```sh
 cd gui && npm run check       # svelte-check frontend type gate — must report 0 errors
-cd gui && cargo tauri build   # embeds fresh frontend into the Rust binary
+cd gui && npm run tauri -- build   # embeds fresh frontend into the Rust binary
 ```
 
 `cargo build --release` alone is a **compile check only** — without the
 `tauri/custom-protocol` feature the binary loads `devUrl` (localhost) and
 shows ERR_CONNECTION_REFUSED instead of embedded assets. For a runnable
-exe use `cargo tauri build --no-bundle` (skips installers). On Windows,
+exe use `npm run tauri -- build --no-bundle` (skips installers). On Windows,
 stop any running `minipro-gui.exe` before rebuilding — it locks the output
 binary.
 
