@@ -21,8 +21,13 @@ workflow:
     - if: $CI_COMMIT_TAG
     - if: $CI_PIPELINE_SOURCE == "web"  # allow manual trigger via "Run pipeline"
 
+# Images are pinned tag+digest (GitLab-supported `name:tag@sha256:` form).
+# The tag documents intent; the digest enforces fixity — Docker Hub tags are
+# mutable and rebuilt for base-OS CVEs, so a digest pin freezes the image
+# exactly. Digests go stale deliberately: bump them with the documented
+# procedure in docs/RELEASE.md when refreshing toolchains/distro bases.
 default:
-  image: rust:1.93
+  image: rust:1.93@sha256:ecbe59a8408895edd02d9ef422504b8501dd9fa1526de27a45b73406d734d659
 
 variables:
   CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
@@ -69,7 +74,7 @@ clippy:
 
 msrv:
   stage: check
-  image: rust:1.85
+  image: rust:1.85@sha256:e51d0265072d2d9d5d320f6a44dde6b9ef13653b035098febd68cce8fa7c0bc4
   # rust-toolchain.toml pins channel 1.93 — without this override the
   # job's plain `cargo check` silently builds on 1.93 and the MSRV gate
   # verifies nothing.
@@ -88,7 +93,7 @@ msrv:
 
 msrv-tui:
   stage: check
-  image: rust:1.88
+  image: rust:1.88@sha256:af306cfa71d987911a781c37b59d7d67d934f49684058f96cf72079c3626bfe0
   # Same toolchain-file shadow as the 1.85 job — RUSTUP_TOOLCHAIN is what
   # actually selects 1.88 inside the image. A dependency update that raises
   # the TUI's floor past 1.88 fails here, not on a user's machine.
@@ -208,17 +213,23 @@ deb:
     expire_in: 1 week
 
 # RPM package ------------------------------------------------------------------
+# Uses the build:linux-x86_64 artifacts directly (same as the deb job) —
+# no toolchain needed here, only rpmbuild. Besides removing the rustup
+# pipe-to-shell download entirely, the Debian-built binaries are the more
+# portable payload: their older glibc floor runs everywhere Fedora does,
+# whereas a fedora:latest build would link the newest glibc.
 rpm:
   <<: *package_needs
-  image: fedora:latest
+  image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
   script:
     - |
-      dnf install -qy rpm-build curl gcc python3
-      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.93
-      source "${CARGO_HOME:-$HOME/.cargo}/env"
-      cargo build --release --locked --bin minipro --bin minipro-tui
-      VERSION=$(cargo metadata --no-deps --format-version 1 \
-        | python3 -c "import sys,json; print(json.load(sys.stdin)['packages'][0]['version'])")
+      # systemd-rpm-macros is REQUIRED, not optional: it defines the
+      # %{_udevrulesdir} macro the spec depends on. It was previously
+      # provided only by transitive-dependency luck (F45's dep closure of
+      # the old toolchain install happened to include systemd-udev); on
+      # other Fedora versions the spec fails with "File must begin with /".
+      dnf install -qy rpm-build systemd-rpm-macros
+      VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
       mkdir -p ~/rpmbuild/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
       printf '%s\n' \
         'Name:           minipro' \
@@ -264,7 +275,7 @@ msi:
   stage: package
   needs:
     - build:windows-x86_64
-  image: fedora:latest
+  image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
   before_script:
     - dnf install -qy msitools
   script:
@@ -283,7 +294,10 @@ msi:
 
 release:
   stage: package
-  image: node:20-alpine
+  # alpine, not node:*-alpine — this job needs only wget/sh for
+  # release-cli + release notes; Node is unused weight (and node:20 is EOL).
+  # Validated: busybox wget handles HTTPS, --header, and correct exit codes.
+  image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
   rules:
     - if: $CI_COMMIT_TAG
   needs:
@@ -300,9 +314,11 @@ release:
     - job: msi
       artifacts: true
   before_script:
-    - |
-      wget -q -O /usr/local/bin/release-cli "https://gitlab.com/api/v4/projects/gitlab-org%2Frelease-cli/packages/generic/release-cli/latest/release-cli-linux-amd64"
-      chmod +x /usr/local/bin/release-cli
+    # release-cli pinned by version + SHA-256 — scripts/fetch-release-cli.sh
+    # documents the verification model and bump procedure. Never revert to
+    # the unpinned `latest` URL: this tool creates the release in the job
+    # that holds the job token.
+    - sh scripts/fetch-release-cli.sh /usr/local/bin/release-cli
     - |
       VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
       echo "VERSION=${VERSION}" >> build.env
@@ -383,7 +399,7 @@ publish:crates:
 
 pages:
   stage: deploy
-  image: node:20-alpine
+  image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
   script:
     - mkdir -p public
     - cp -r docs/* public/ 2>/dev/null || true
