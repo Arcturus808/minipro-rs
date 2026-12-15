@@ -33,8 +33,9 @@
     type CustomImportPreview,
     type ChipFormInput,
   } from "../customChips";
-  import { confirmDialog, pickOpenFile, pickSaveFile } from "../file-dialog";
+  import { pickOpenFile, pickSaveFile } from "../file-dialog";
   import { settings, setSetting } from "../stores/settings";
+  import ConfirmDialog from "./ConfirmDialog.svelte";
   import LogicVectorEditor from "./LogicVectorEditor.svelte";
 
   let {
@@ -124,7 +125,13 @@
   let importing = $state(false);
   let formBaselineSnapshot = $state<string | null>(null);
   let logicVectorBaselineSnapshot = $state<string | null>(null);
-  let discardPromptOpen = $state(false);
+  type ConfirmationRequest = {
+    title: string;
+    message: string;
+    confirmLabel: string;
+    resolve: (confirmed: boolean) => void;
+  };
+  let activeConfirmation = $state<ConfirmationRequest | null>(null);
   let vectorTableExpanded = $state(false);
   let modalEl: HTMLDivElement;
   let customModalWidth = $state<number | null>(normalizePersistedEditorDimension(get(settings).customEditorWidth));
@@ -332,6 +339,7 @@
       modalResizeSaveTimeout = null;
       persistCustomEditorSize();
     }
+    settleConfirmation(false);
   });
 
   function canonicalSections(list: string[]): string[] {
@@ -431,44 +439,48 @@
     markFormClean();
   }
 
-  async function confirmDiscardChanges(action: string): Promise<boolean> {
+  function requestConfirmation(title: string, message: string, confirmLabel: string): Promise<boolean> {
+    if (activeConfirmation) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      activeConfirmation = { title, message, confirmLabel, resolve };
+    });
+  }
+
+  function settleConfirmation(confirmed: boolean) {
+    const confirmation = activeConfirmation;
+    if (!confirmation) return;
+    activeConfirmation = null;
+    confirmation.resolve(confirmed);
+  }
+
+  async function confirmDiscardChanges(action: string, confirmLabel: string): Promise<boolean> {
     if (!formDirty) return true;
-    if (discardPromptOpen) return false;
-    discardPromptOpen = true;
-    try {
-      return await confirmDialog(
-        "Unsaved changes",
-        `This custom entry has unsaved changes. ${action} will discard them. Continue?`,
-      );
-    } finally {
-      discardPromptOpen = false;
-    }
+    return requestConfirmation(
+      "Discard unsaved changes?",
+      `This custom entry has unsaved changes. ${action} will discard them.`,
+      confirmLabel,
+    );
   }
 
   async function confirmLogicVectorReplacement(): Promise<boolean> {
     if (!logicVectorDirty) return true;
-    if (discardPromptOpen) return false;
-    discardPromptOpen = true;
-    try {
-      return await confirmDialog(
-        "Replace vector edits?",
-        "Choosing a logic donor replaces the current vector table and its voltage/pin-count settings. Unsaved vector edits will be discarded. Continue?",
-      );
-    } finally {
-      discardPromptOpen = false;
-    }
+    return requestConfirmation(
+      "Replace vector edits?",
+      "Choosing a logic donor replaces the current vector table and its voltage/pin-count settings. Unsaved vector edits will be discarded.",
+      "Replace vectors",
+    );
   }
 
   async function requestClose() {
-    if (await confirmDiscardChanges("Closing this editor")) onClose();
+    if (await confirmDiscardChanges("Closing this editor", "Close without saving")) onClose();
   }
 
   async function requestResetClone(query = "") {
-    if (await confirmDiscardChanges("Starting a new entry")) resetClone(query);
+    if (await confirmDiscardChanges("Starting a new entry", "Discard and start new")) resetClone(query);
   }
 
   async function requestSelectLogical(entry: LogicalEntry) {
-    if (await confirmDiscardChanges("Switching entries")) selectLogical(entry);
+    if (await confirmDiscardChanges("Switching entries", "Discard and switch")) selectLogical(entry);
   }
 
   async function loadEntries() {
@@ -739,9 +751,10 @@
   }
 
   async function removeEntry() {
-    const confirmed = await confirmDialog(
-      "Delete custom entry",
+    const confirmed = await requestConfirmation(
+      "Delete custom entry?",
       `Delete the custom entry '${originalName}'? This removes it from your overlay file; built-in devices are not affected.`,
+      "Delete entry",
     );
     if (!confirmed) return;
     saving = true;
@@ -893,8 +906,10 @@
   $effect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (e.defaultPrevented) return;
         e.preventDefault();
-        if (showHelp) showHelp = false;
+        if (activeConfirmation) settleConfirmation(false);
+        else if (showHelp) showHelp = false;
         else if (importPreview) cancelImport();
         else if (vectorFocusActive) vectorTableExpanded = false;
         else void requestClose();
@@ -1307,7 +1322,7 @@
             <p><strong>Logic entries are the vectors.</strong> Cloning is useful for second-source parts and for relaxing implementation-specific outputs with X. Vector rows execute in order without a reset between rows, and the full sequence runs twice for output pull-up/pull-down measurement. Keyboard edits, paste, row/column operations, and pin-role changes can be undone with Ctrl+Z and redone with Ctrl+Y or Ctrl+Shift+Z. Use the in-editor test button to iterate before saving. After a test, mismatches are marked directly in the vector table: Expected remains the editing view, while Measured is a read-only inspection view showing measured low, high, high-impedance (Z), or indeterminate (!) output states. Copied results follow the active view; a trailing `-` marks a mismatch.</p>
             <p><strong>Vector-table focus mode.</strong> The diagonal-arrow button at the end of the vector toolbar hides entry navigation, metadata fields, and pin definitions so the table can use the available modal width and height. Vector editing, validation, clipboard, undo/redo, and hardware-test controls remain visible; selection, zoom, undo history, and test results are preserved. Use the button or Escape to return to the normal layout — Escape leaves focus mode before it closes the editor.</p>
             <p><strong>Editor size is adjustable.</strong> Drag the bottom-right grip to resize the modal; the size is remembered across editor sessions and application restarts. Focus the grip and use arrow keys for keyboard resizing (Shift for larger steps). Enter, Space, or double-click restores the adaptive default, as does Settings → Reset layout &amp; font size.</p>
-            <p><strong>Unsaved changes are protected.</strong> Closing the editor, switching entries, starting a new entry, or replacing edited vectors with a donor asks before discarding persistable changes. Pin-role choices are validation aids rather than saved XML data; vector symbols themselves are what the entry stores.</p>
+            <p><strong>Unsaved changes are protected.</strong> Closing the editor, switching entries, starting a new entry, or replacing edited vectors with a donor opens an in-app confirmation with explicit Cancel and destructive-action buttons before discarding persistable changes. Escape cancels that confirmation without closing the editor. Pin-role choices are validation aids rather than saved XML data; vector symbols themselves are what the entry stores.</p>
             <p><strong>Using an existing name creates an override.</strong> If a custom entry uses the same name or alias as a built-in device, the custom version takes precedence; the built-in device remains unchanged underneath.</p>
             <p>Your entries live in personal overlay files — custom-infoic.xml for memory devices, custom-logicic.xml for logic vectors — in the per-user data directory. Exact paths are shown at the bottom of the entries list. They merge over whichever built-in database is active, so database updates never overwrite them. Writes are atomic; malformed hand-edits are backed up before modification.</p>
             <p><strong>Sharing entries.</strong> Tick entries in the list and use Export to write shareable overlay files. Import validates before writing: collisions with existing custom entries are refused, while built-in overrides and references to unknown source devices are flagged for confirmation.</p>
@@ -1315,6 +1330,15 @@
         </div>
       </div>
     {/if}
+
+    <ConfirmDialog
+      open={activeConfirmation !== null}
+      title={activeConfirmation?.title ?? ""}
+      message={activeConfirmation?.message ?? ""}
+      confirmLabel={activeConfirmation?.confirmLabel ?? "Confirm"}
+      onConfirm={() => settleConfirmation(true)}
+      onCancel={() => settleConfirmation(false)}
+    />
   </div>
 </div>
 

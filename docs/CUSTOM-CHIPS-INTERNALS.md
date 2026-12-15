@@ -214,9 +214,22 @@ new entry use it too. Logic donor replacement has a separate voltage/pins/
 vector-matrix baseline so donor-search typing itself does not trigger a
 replacement warning, while genuine edits lost by loading donor vectors do.
 Selecting a memory entry resets the hidden logic form; otherwise supposedly
-discarded logic edits could survive invisibly and reappear later. The current
-prompt is the existing native Yes/No confirmation: Yes continues the
-destructive action, No leaves the editor unchanged.
+discarded logic edits could survive invisibly and reappear later.
+
+Guarded actions use the reusable `ConfirmDialog.svelte` rather than the native
+Tauri Yes/No prompt. `CustomChipEditor.svelte` keeps at most one
+promise-mediated confirmation request active; resolving the dialog resolves
+the awaiting close/switch/new/donor/delete operation. The dialog is a
+controlled Skeleton/Zag `alertdialog` with title/description ids, focus
+trapping, focus restoration, initial focus on Cancel, explicit destructive
+action labels, no backdrop dismissal, and Escape-as-cancel. Zag handles Escape
+in the document capture phase and marks it prevented; the parent modal's
+bubble-phase Escape handler must ignore already-prevented events so one keypress
+cannot both cancel the confirmation and close the editor. Programmatic focus
+does not reliably match WebView2's `:focus-visible` heuristics, so the dialog
+uses an explicit `:focus` outline. The same in-app component also confirms
+entry deletion. Save/Discard/Cancel remains deliberately unimplemented until
+save-failure recovery is designed.
 
 Vector-table focus mode is coordinated modal/editor layout state rather than
 a separate nested editor. `CustomChipEditor.svelte` owns the boolean for the
