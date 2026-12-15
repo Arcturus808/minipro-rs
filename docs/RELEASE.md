@@ -351,6 +351,74 @@ If `cargo deny check` reports advisories, evaluate each one:
 - **False positive** — add the advisory ID to `ignore = []` in `deny.toml`
   with a comment explaining why
 
+## Release toolchain pins — update procedures
+
+The GitHub release workflow pins its executables rather than floating:
+actions by commit SHA, Node by exact version + SHA-256, the Tauri CLI as an
+exact devDependency, appimagetool by SHA-256. Each pin is a deliberate
+reviewable bump — never update them as a side effect of unrelated work.
+
+### Node version + hashes (`.nvmrc` + workflow `env`)
+
+`.nvmrc` carries the exact version (e.g. `24.24.0`) and the three
+`NODE_SHA256_*` values in `.github/workflows/release.yml` must match the
+dist archives of that same version. Bump procedure:
+
+```bash
+VERSION=24.X.Y   # the new exact version, without the leading v
+# Trust anchor: the release keyring from the nodejs/release-keys repo,
+# cross-checked against the key fingerprints documented in the nodejs/node
+# README ("Release keys"). Fetch fresh at each bump — releasers rotate.
+curl -fsSLo nodejs-keyring.kbx \
+  https://github.com/nodejs/release-keys/raw/HEAD/gpg/pubring.kbx
+curl -fsSLO "https://nodejs.org/dist/v${VERSION}/SHASUMS256.txt.asc"
+gpgv --keyring ./nodejs-keyring.kbx --output SHASUMS256.txt SHASUMS256.txt.asc
+# gpgv must report a good signature from a documented Node.js releaser.
+grep -E "node-v${VERSION}-(linux-x64.tar.xz|darwin-arm64.tar.gz|win-x64.zip)" SHASUMS256.txt
+```
+
+Put the version in `.nvmrc` and the three hashes into the workflow `env`
+block in the same commit, then validate the frontend chain locally on the
+new runtime. The CI download step compares only — the verification above is
+what makes the committed hashes trustworthy.
+
+### Action SHA pins
+
+Every `uses:` in the workflow is `<owner>/<repo>@<full-sha> # <version>`.
+To bump one: resolve the upstream tag to its commit (e.g.
+`git ls-remote https://github.com/<owner>/<repo> refs/tags/<tag>`), review
+the upstream diff since the previously pinned commit, then update the SHA
+and the comment together. `dtolnay/rust-toolchain` publishes no versioned
+releases — pin a `master` commit and keep the explicit `toolchain: stable`
+input (a SHA pin gives the action no ref name to infer the toolchain from).
+
+### Tauri CLI (`@tauri-apps/cli` devDependency)
+
+Exact-pinned in `gui/package.json`. Bump deliberately with
+`cd gui && npm install -D --save-exact @tauri-apps/cli@<version>` and keep
+it at or ahead of the `tauri` crate version in
+`gui/src-tauri/Cargo.lock` — the CLI drives the bundler, backwards not
+forwards. `tauri-action` auto-detects the dependency and uses the
+lockfile-verified local copy; no workflow change is needed.
+
+### appimagetool SHA-256 (AppImage repair fallback)
+
+The hash guards a rare repair path. When it fails because upstream
+published a new continuous build, download the new binary, inspect what it
+is (a legitimate appimagetool release, not just a matching hash), and
+update the hash with a comment refresh.
+
+### Validating workflow changes
+
+`workflow_dispatch` is enabled on the release workflow for exactly this:
+after pushing, dispatch it manually against the branch (Actions → Release →
+Run workflow). It runs the full matrix, skips the strict tag/version match
+(the four version files are still cross-checked against each other), and
+produces a **draft** release named after the branch — inspect the logs for
+the exact Node/npm/CLI versions and confirm no `npm install -g` occurs,
+then **delete the draft release and tag**. Real releases remain tag pushes
+only.
+
 ## Git remotes — GitLab is primary, GitHub is a push mirror
 
 The repo has multiple remotes. `origin` is GitLab (primary). GitLab has a

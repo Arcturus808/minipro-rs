@@ -113,7 +113,7 @@ gui/
 ### Prerequisites
 
 - [Rust](https://rustup.rs/) 1.88+ (use rustup, not distro packages, on older distros)
-- [Node.js](https://nodejs.org/) 24 LTS (the repository-root `.nvmrc` pins the major line; npm 11 is bundled)
+- [Node.js](https://nodejs.org/) 24 LTS (the repository-root `.nvmrc` pins the exact version; npm 11 is bundled)
 
 The [Tauri CLI](https://tauri.app/) needs no separate installation: it is a pinned devDependency (`@tauri-apps/cli`) installed by `npm ci` and invoked as `npm run tauri -- …`, so local builds and CI use the same lockfile-verified version. (A cargo-installed CLI via `cargo install tauri-cli` also works as `cargo tauri …`, but floats to whatever version is current rather than the lockfile pin.)
 - Windows: [Zadig](https://zadig.akeo.ie/) to install WinUSB driver (one-time)

@@ -310,17 +310,17 @@ let base_name = device.name.split('@').next().unwrap().to_string();
 ```bash
 cd gui
 npm install
-cargo tauri dev    # hot-reload for both frontend and backend
+npm run tauri -- dev    # hot-reload for both frontend and backend
 ```
 
 ### Production Build
 
 ```bash
 cd gui
-cargo tauri build   # always use this when any .svelte, .ts, .css, or .html changed
+npm run tauri -- build   # always use this when any .svelte, .ts, .css, or .html changed
 ```
 
-**Critical:** `cargo build --release` without `cargo tauri build` will embed stale frontend assets from the previous full build. The embedded `dist/` is only refreshed by `cargo tauri build`.
+**Critical:** `cargo build --release` without `npm run tauri -- build` will embed stale frontend assets from the previous full build. The embedded `dist/` is only refreshed by `npm run tauri -- build`.
 
 ### Fast Backend-Only Build
 

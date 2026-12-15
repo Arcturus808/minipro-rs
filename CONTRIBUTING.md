@@ -21,7 +21,7 @@ Open an issue on [GitLab](https://gitlab.com/arcturus8081/minipro-rs/-/issues). 
 ### Prerequisites
 
 - **Rust 1.85+** (CLI/core) / **1.88+** (GUI, TUI) — install via [rustup](https://rustup.rs/)
-- **Node.js 24 LTS** and **npm 11** — for the GUI frontend; the repository-root `.nvmrc` pins the Node major line
+- **Node.js 24 LTS** and **npm 11** — for the GUI frontend; the repository-root `.nvmrc` pins the exact Node version
 - A USB chip programmer from the supported list (TL866A/CS, TL866II+, T48, T56, T76) for hardware testing
 
 Use `npm ci --ignore-scripts` rather than `npm install` for ordinary GUI development setup: it reproduces the committed lockfile and avoids dependency lifecycle scripts at install time. Dependency updates remain a deliberate maintainer operation.
