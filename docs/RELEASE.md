@@ -353,10 +353,12 @@ If `cargo deny check` reports advisories, evaluate each one:
 
 ## Release toolchain pins — update procedures
 
-The GitHub release workflow pins its executables rather than floating:
-actions by commit SHA, Node by exact version + SHA-256, the Tauri CLI as an
-exact devDependency, appimagetool by SHA-256. Each pin is a deliberate
-reviewable bump — never update them as a side effect of unrelated work.
+The release pipelines on both forges pin their executables rather than
+floating. GitHub: actions by commit SHA, Node by exact version + SHA-256,
+the Tauri CLI as an exact devDependency, appimagetool by SHA-256. GitLab:
+`release-cli` by version + SHA-256, all Docker images tag+digest. Each pin
+is a deliberate reviewable bump — never update them as a side effect of
+unrelated work.
 
 ### Node version + hashes (`.nvmrc` + workflow `env`)
 
@@ -408,7 +410,60 @@ published a new continuous build, download the new binary, inspect what it
 is (a legitimate appimagetool release, not just a matching hash), and
 update the hash with a comment refresh.
 
-### Validating workflow changes
+### release-cli version + SHA-256 (`scripts/fetch-release-cli.sh`)
+
+The GitLab release job fetches `release-cli` through
+`scripts/fetch-release-cli.sh`, pinned by version and hash — never inline
+the URL into `.gitlab-ci.yml` or revert to the `latest` package path.
+GitLab publishes versioned binaries but **no signed checksums** (verified
+2026-12), so the pin is fixity-only, same class as the appimagetool pin:
+it detects post-pin substitution of the registry artifact, while pin-time
+trust is the TLS download from GitLab's own project plus the binary
+self-reporting the expected version. Bump procedure: on the maintainer
+machine, download the new version's `release-cli-linux-amd64` from the
+versioned package path (`.../generic/release-cli/v<X.Y.Z>/…`), verify it
+executes and `--version` reports exactly that version, then update
+`VERSION` and `SHA256` in the script together. The script is POSIX sh and
+testable in any Linux container before committing:
+
+```bash
+docker run --rm -v "$PWD:/src" alpine sh /src/scripts/fetch-release-cli.sh /tmp/rc
+# or wslc on Windows — must print "fetched and verified"
+```
+
+### Docker image digest pins (`.gitlab-ci.yml`)
+
+Every `image:` in `.gitlab-ci.yml` uses the `name:tag@sha256:` form — the
+tag documents intent, the digest enforces fixity (registry tags are
+mutable; official images rebuild in place for base-OS CVEs). Bump
+procedure: resolve the current digest for the desired tag
+(`docker buildx imagetools inspect <name>:<tag>`, or pull + inspect
+locally), then update tag and digest **together** in every job that uses
+the image. Consequences to understand before relaxing this:
+
+- Digest pins freeze base-image security rebuilds. Accepted deliberately:
+  toolchain/distro versions in this repo are already bump events (MSRV
+  policy, rust-toolchain channel), so image refreshes ride those same
+  deliberate commits rather than arriving unnoticed.
+- Very old digests can eventually be garbage-collected upstream; the
+  failure mode is a loud image-pull error on the first job, never a silent
+  behavioral change. Treat it as a bump prompt.
+- The rpm/msi job image is `fedora:<version>` — never `fedora:latest`.
+  When Fedora ships a new release, evaluate whether the packaging jobs
+  should move and pin the new version+digest in the same commit.
+
+### Validating GitLab CI changes
+
+Everything except the tag-gated `release`/`publish:crates` jobs runs in
+any pipeline. After merging CI changes, fire a manual web-trigger pipeline
+on `main` (GitLab → Build → Pipelines → Run pipeline) and check every job
+goes green — that exercises the digest-pinned image pulls, the rpm
+packaging path, and the deploy jobs for real. The tag-only jobs are first
+exercised by a real tag; their failure modes are loud and retryable, and
+their downloadable pieces (`release-cli`) are covered by the
+locally-testable scripts above.
+
+### Validating GitHub workflow changes
 
 `workflow_dispatch` is enabled on the release workflow for exactly this:
 after pushing, dispatch it manually against the branch (Actions → Release →
