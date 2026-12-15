@@ -114,7 +114,7 @@ gui/
 
 - [Rust](https://rustup.rs/) 1.88+ (use rustup, not distro packages, on older distros)
 - [Tauri CLI](https://tauri.app/) — install with `cargo install tauri-cli`
-- [Node.js](https://nodejs.org/) (LTS)
+- [Node.js](https://nodejs.org/) 24 LTS (the repository-root `.nvmrc` pins the major line; npm 11 is bundled)
 - Windows: [Zadig](https://zadig.akeo.ie/) to install WinUSB driver (one-time)
 - Linux: system libraries required by Tauri's WebKitGTK renderer and bundler:
 
@@ -140,9 +140,11 @@ Pre-built installers are published on the [GitHub Releases](https://github.com/A
 
 ### Development
 
+`npm ci --ignore-scripts` reproduces the committed lockfile while avoiding dependency lifecycle scripts at install time.
+
 ```bash
 cd gui
-npm install              # once
+npm ci --ignore-scripts  # once
 cargo tauri dev          # hot-reload frontend + Rust backend
 ```
 

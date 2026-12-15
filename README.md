@@ -146,7 +146,7 @@ Pre-built GUI installers are available on the [GitHub Releases](https://github.c
 
 ```bash
 cd gui
-npm install
+npm ci --ignore-scripts
 cargo tauri dev        # development with hot-reload
 cargo tauri build      # production installer (.msi + .exe)
 ```
@@ -331,7 +331,7 @@ Then build the GUI:
 
 ```sh
 cd gui
-npm install
+npm ci --ignore-scripts
 cargo tauri build
 # Installers are in src-tauri/target/release/bundle/
 ```

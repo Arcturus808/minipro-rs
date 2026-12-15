@@ -50,6 +50,7 @@ history live in `docs/` — see "Feature internals" at the bottom.
 | Svelte | 5.x | **Use Svelte 5 runes exclusively** (`$state`, `$derived`, `$effect`). Do NOT mix with legacy `$:` syntax. |
 | Tauri | 2.x | WebView2 on Windows. Native dialogs freeze the JS event loop. |
 | Vite | 6.x | Frontend bundler. `npm run build` produces `dist/`. |
+| Node.js | 24 LTS | Frontend tooling; root `.nvmrc` pins the major line. Use `npm ci --ignore-scripts` for lockfile-based setup. |
 | Rust | 1.88+ (GUI) / 1.85+ (CLI) | Backend commands in `src-tauri/src/commands.rs`. |
 
 ## Build Commands
