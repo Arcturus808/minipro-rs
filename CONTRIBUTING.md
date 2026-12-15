@@ -21,8 +21,10 @@ Open an issue on [GitLab](https://gitlab.com/arcturus8081/minipro-rs/-/issues). 
 ### Prerequisites
 
 - **Rust 1.85+** (CLI/core) / **1.88+** (GUI, TUI) — install via [rustup](https://rustup.rs/)
-- **Node.js 18+** and **npm** — for the GUI frontend
+- **Node.js 24 LTS** and **npm 11** — for the GUI frontend; the repository-root `.nvmrc` pins the Node major line
 - A USB chip programmer from the supported list (TL866A/CS, TL866II+, T48, T56, T76) for hardware testing
+
+Use `npm ci --ignore-scripts` rather than `npm install` for ordinary GUI development setup: it reproduces the committed lockfile and avoids dependency lifecycle scripts at install time. Dependency updates remain a deliberate maintainer operation.
 
 ### Build the CLI
 
@@ -39,7 +41,7 @@ The GUI uses Tauri v2 + Svelte 5. A full build embeds the frontend into the Rust
 
 ```sh
 cd gui
-npm install
+npm ci --ignore-scripts
 cargo tauri build
 # Binary: gui/src-tauri/target/release/minipro-gui.exe
 ```
@@ -48,7 +50,7 @@ For faster GUI dev iteration (frontend-only HMR, no Rust backend):
 
 ```sh
 cd gui
-npm install
+npm ci --ignore-scripts
 npm run dev
 ```
 
@@ -56,7 +58,7 @@ For full dev iteration with the Rust backend (slower, but Tauri commands work):
 
 ```sh
 cd gui
-npm install
+npm ci --ignore-scripts
 cargo tauri dev
 ```
 
