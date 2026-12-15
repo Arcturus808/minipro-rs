@@ -147,8 +147,8 @@ Pre-built GUI installers are available on the [GitHub Releases](https://github.c
 ```bash
 cd gui
 npm ci --ignore-scripts
-cargo tauri dev        # development with hot-reload
-cargo tauri build      # production installer (.msi + .exe)
+npm run tauri -- dev      # development with hot-reload
+npm run tauri -- build    # production installer (.msi + .exe)
 ```
 
 See [`gui/README.md`](gui/README.md) for full documentation including architecture, project structure, and development notes.
@@ -311,11 +311,7 @@ a stricter `plugdev` alternative.
 
 **Rust 1.88+ is required** for the GUI due to its Tauri v2 dependency tree. On Debian Stable, install a newer rustc via [rustup](https://rustup.rs/) or distro backports (e.g. `rustc` from Debian Trixie backports).
 
-The GUI also requires the Tauri CLI and WebKitGTK system libraries before `cargo tauri build` will compile:
-
-```sh
-cargo install tauri-cli
-```
+The GUI also requires WebKitGTK system libraries before `npm run tauri -- build` will compile. The Tauri CLI itself needs no separate installation — it is a pinned devDependency (`@tauri-apps/cli`) installed with the rest of the frontend dependencies and invoked as `npm run tauri -- …`. (A cargo-installed CLI via `cargo install tauri-cli` also works as `cargo tauri …`, but floats to whatever version is current rather than the lockfile pin.)
 
 | Distro | Command |
 |--------|---------|
@@ -332,7 +328,7 @@ Then build the GUI:
 ```sh
 cd gui
 npm ci --ignore-scripts
-cargo tauri build
+npm run tauri -- build
 # Installers are in src-tauri/target/release/bundle/
 ```
 

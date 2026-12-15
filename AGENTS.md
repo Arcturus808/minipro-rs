@@ -14,7 +14,7 @@ history live in `docs/` — see "Feature internals" at the bottom.
 - **No AI attribution in commits** — no "Generated with …", no
   Co-Authored-By, no watermarks. Messages read as human-authored.
 - **Frontend changed (`.svelte`/`.ts`/`.css`/`.html`)? Build with
-  `cargo tauri build`** — `cargo build --release` keeps stale embedded
+  `npm run tauri -- build`** — `cargo build --release` keeps stale embedded
   assets. Also run `cd gui && npm run check` (svelte-check) — the
   frontend type gate; must report 0 errors.
 - **Code changed? Verify locally before committing:**
@@ -50,25 +50,25 @@ history live in `docs/` — see "Feature internals" at the bottom.
 | Svelte | 5.x | **Use Svelte 5 runes exclusively** (`$state`, `$derived`, `$effect`). Do NOT mix with legacy `$:` syntax. |
 | Tauri | 2.x | WebView2 on Windows. Native dialogs freeze the JS event loop. |
 | Vite | 6.x | Frontend bundler. `npm run build` produces `dist/`. |
-| Node.js | 24 LTS | Frontend tooling; root `.nvmrc` pins the major line. Use `npm ci --ignore-scripts` for lockfile-based setup. |
+| Node.js | 24 LTS | Frontend tooling; root `.nvmrc` pins the exact version. Use `npm ci --ignore-scripts` for lockfile-based setup. |
 | Rust | 1.88+ (GUI) / 1.85+ (CLI) | Backend commands in `src-tauri/src/commands.rs`. |
 
 ## Build Commands
 
 | Goal | Command | Notes |
 |------|---------|-------|
-| Compile check only | `cd gui/src-tauri && cargo build --release` | Produces a **dev-mode exe** that loads `devUrl` (localhost:5173), not embedded assets — plain `cargo build` lacks the `tauri/custom-protocol` feature that `cargo tauri build` injects. Do NOT run this binary; it shows ERR_CONNECTION_REFUSED. |
-| Runnable release exe | `cd gui && cargo tauri build --no-bundle` | Embeds `dist/`; skips MSI/NSIS packaging. Use for pre-commit verification. |
-| Full build + installers | `cd gui && cargo tauri build` | MSI + NSIS bundles under `gui/src-tauri/target/release/bundle/`. Required for installer/resource testing and release prep (see `docs/RELEASE.md`). `.exe` at `gui/src-tauri/target/release/minipro-gui.exe`. On Windows, `build.rs` also stages `target/release/minipro{,-tui}.exe` (root workspace) into the installer — build the release CLI/TUI first to bundle them. |
+| Compile check only | `cd gui/src-tauri && cargo build --release` | Produces a **dev-mode exe** that loads `devUrl` (localhost:5173), not embedded assets — plain `cargo build` lacks the `tauri/custom-protocol` feature that `npm run tauri -- build` injects. Do NOT run this binary; it shows ERR_CONNECTION_REFUSED. |
+| Runnable release exe | `cd gui && npm run tauri -- build --no-bundle` | Embeds `dist/`; skips MSI/NSIS packaging. Use for pre-commit verification. |
+| Full build + installers | `cd gui && npm run tauri -- build` | MSI + NSIS bundles under `gui/src-tauri/target/release/bundle/`. Required for installer/resource testing and release prep (see `docs/RELEASE.md`). `.exe` at `gui/src-tauri/target/release/minipro-gui.exe`. On Windows, `build.rs` also stages `target/release/minipro{,-tui}.exe` (root workspace) into the installer — build the release CLI/TUI first to bundle them. |
 
 **Critical rule:** If you change any `.svelte`, `.ts`, `.css`, or `.html`
-file, you **must** run `cargo tauri build` (`--no-bundle` is fine) —
+file, you **must** run `npm run tauri -- build` (`--no-bundle` is fine) —
 embedded assets go stale otherwise. This also applies after version
 bumps — the GUI version badge reads `gui/package.json` at Vite build time.
 
 ### GUI development & conventions
 
-`cd gui && cargo tauri dev` — vite dev server + debug backend with hot
+`cd gui && npm run tauri -- dev` — vite dev server + debug backend with hot
 reload (plain `npm run dev` serves only the frontend — `invoke()` fails).
 Simulate hardware without USB: `MINIPRO_SIMULATE_PROGRAMMER=T76` env var,
 `minipro-tui --simulate T76`, or Settings → Simulation.

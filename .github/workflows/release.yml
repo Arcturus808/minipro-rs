@@ -4,18 +4,31 @@ on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+  # Manual trigger exists for pipeline validation (e.g. after workflow
+  # changes): it exercises the full matrix and produces a *draft* release
+  # named after the branch, which must be discarded afterwards. Real
+  # releases are always tag pushes.
+  workflow_dispatch:
 
 jobs:
   verify-versions:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verify version consistency across all files and tag
         run: |
           TAG="${{ github.ref_name }}"
           TAG_VERSION="${TAG#v}"
+
+          # Manual dispatch runs target a branch, not a version tag —
+          # validate the four files against the root crate version instead,
+          # which still catches file-to-file drift. Tag pushes keep the
+          # strict tag match.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG_VERSION=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          fi
 
           echo "Tag: $TAG"
           echo "Expected version: $TAG_VERSION"
@@ -86,18 +99,72 @@ jobs:
             pkg_name: 'minipro-cli-tui-windows-x86_64.zip'
 
     runs-on: ${{ matrix.platform }}
+    # SHA-256 of the nodejs.org dist archives for the exact version pinned in
+    # .nvmrc. Both must move together — bump procedure (signed-manifest
+    # verification) is documented in docs/RELEASE.md. Deliberately committed
+    # here rather than fetched from nodejs.org at runtime: a same-origin
+    # checksum file would be rewritten by the same attacker who swaps the
+    # archive.
+    env:
+      NODE_SHA256_LINUX_X64: e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+      NODE_SHA256_DARWIN_ARM64: a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14
+      NODE_SHA256_WIN_X64: 97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: '.nvmrc'
+      # Node comes straight from nodejs.org and is hash-verified here.
+      # actions/setup-node is deliberately not used: it performs no integrity
+      # verification of the distribution it downloads.
+      - name: Setup Node — verified download (Linux/macOS)
+        if: matrix.platform != 'windows-latest'
+        run: |
+          set -euo pipefail
+          VERSION=$(cat .nvmrc)
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            ARCHIVE="node-v${VERSION}-darwin-arm64.tar.gz"
+            EXPECTED="$NODE_SHA256_DARWIN_ARM64"
+          else
+            ARCHIVE="node-v${VERSION}-linux-x64.tar.xz"
+            EXPECTED="$NODE_SHA256_LINUX_X64"
+          fi
+          curl -fsSLO "https://nodejs.org/dist/v${VERSION}/${ARCHIVE}"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            ACTUAL=$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')
+          else
+            ACTUAL=$(sha256sum "$ARCHIVE" | awk '{print $1}')
+          fi
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::SHA-256 mismatch for $ARCHIVE: expected $EXPECTED, got $ACTUAL"
+            exit 1
+          fi
+          echo "SHA-256 verified: $ACTUAL"
+          tar -xf "$ARCHIVE"
+          BINDIR="$PWD/${ARCHIVE%.tar.*}/bin"
+          echo "$BINDIR" >> "$GITHUB_PATH"
+          echo "node $("$BINDIR/node" --version), npm $("$BINDIR/npm" --version)"
+
+      - name: Setup Node — verified download (Windows)
+        if: matrix.platform == 'windows-latest'
+        run: |
+          $Version = (Get-Content .nvmrc -Raw).Trim()
+          $Archive = "node-v$Version-win-x64.zip"
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/v$Version/$Archive" -OutFile $Archive
+          $Actual = (Get-FileHash $Archive -Algorithm SHA256).Hash.ToLower()
+          if ($Actual -ne "$env:NODE_SHA256_WIN_X64".ToLower()) {
+            throw "SHA-256 mismatch for ${Archive}: expected $env:NODE_SHA256_WIN_X64, got $Actual"
+          }
+          Expand-Archive -Path $Archive -DestinationPath .
+          $NodeDir = "$PWD\node-v$Version-win-x64"
+          Add-Content -Path $env:GITHUB_PATH -Value $NodeDir
+          "node $(& "$NodeDir\node.exe" --version), npm $(& "$NodeDir\npm.cmd" --version)"
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-14
         with:
+          # Explicit because a SHA pin carries no ref name for the
+          # action to infer the toolchain from.
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Install dependencies (Ubuntu)
@@ -160,7 +227,7 @@ jobs:
 
       - name: Build and release GUI
         id: tauri
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -203,6 +270,12 @@ jobs:
           chmod -R a+rX "$WORK/squashfs-root"
           curl -fsSL -o "$WORK/appimagetool" \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          # appimagetool publishes only a moving "continuous" build — the URL
+          # cannot pin a version, so pin the SHA-256 (as of 2026-12-14)
+          # instead. If upstream rebuilds, this fails loudly rather than
+          # executing unreviewed code; inspect the new binary before
+          # updating the hash.
+          echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  $WORK/appimagetool" | sha256sum -c -
           chmod +x "$WORK/appimagetool"
           ARCH=x86_64 "$WORK/appimagetool" "$WORK/squashfs-root" "$APPIMAGE"
           gh release upload "${{ github.ref_name }}" "$APPIMAGE" --clobber

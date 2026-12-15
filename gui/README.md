@@ -59,7 +59,7 @@ A desktop GUI for [minipro-rs](https://gitlab.com/arcturus8081/minipro-rs) built
 | **Styling** | Tailwind CSS v4, Skeleton v3 |
 | **Persistence** | `tauri-plugin-store` |
 | **Dialogs** | `tauri-plugin-dialog` |
-| **Build** | `cargo tauri build` (produces `.msi` + `.exe` installer on Windows) |
+| **Build** | `npm run tauri -- build` (produces `.msi` + `.exe` installer on Windows) |
 
 ## Project Structure
 
@@ -113,8 +113,9 @@ gui/
 ### Prerequisites
 
 - [Rust](https://rustup.rs/) 1.88+ (use rustup, not distro packages, on older distros)
-- [Tauri CLI](https://tauri.app/) — install with `cargo install tauri-cli`
-- [Node.js](https://nodejs.org/) 24 LTS (the repository-root `.nvmrc` pins the major line; npm 11 is bundled)
+- [Node.js](https://nodejs.org/) 24 LTS (the repository-root `.nvmrc` pins the exact version; npm 11 is bundled)
+
+The [Tauri CLI](https://tauri.app/) needs no separate installation: it is a pinned devDependency (`@tauri-apps/cli`) installed by `npm ci` and invoked as `npm run tauri -- …`, so local builds and CI use the same lockfile-verified version. (A cargo-installed CLI via `cargo install tauri-cli` also works as `cargo tauri …`, but floats to whatever version is current rather than the lockfile pin.)
 - Windows: [Zadig](https://zadig.akeo.ie/) to install WinUSB driver (one-time)
 - Linux: system libraries required by Tauri's WebKitGTK renderer and bundler:
 
@@ -144,15 +145,15 @@ Pre-built installers are published on the [GitHub Releases](https://github.com/A
 
 ```bash
 cd gui
-npm ci --ignore-scripts  # once
-cargo tauri dev          # hot-reload frontend + Rust backend
+npm ci --ignore-scripts   # once
+npm run tauri -- dev      # hot-reload frontend + Rust backend
 ```
 
 To exercise the UI with no programmer attached, simulate a model via env var — or just pick it in Settings → Simulation:
 
 ```powershell
 $env:MINIPRO_SIMULATE_PROGRAMMER = "T76"   # TL866A, TL866CS, TL866II+, T48, T56, T76
-cargo tauri dev
+npm run tauri -- dev
 Remove-Item Env:MINIPRO_SIMULATE_PROGRAMMER  # restore real-hardware detection
 ```
 
@@ -160,7 +161,7 @@ Remove-Item Env:MINIPRO_SIMULATE_PROGRAMMER  # restore real-hardware detection
 
 ```bash
 cd gui
-cargo tauri build
+npm run tauri -- build
 ```
 
 Output:

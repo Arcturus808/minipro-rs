@@ -8,11 +8,11 @@ workflow rules (build, git/CI, releases) remain in the root AGENTS.md.
 
 ## Development workflows
 
-**Fast iteration (UI work with a real backend):** `cd gui && cargo tauri dev`
+**Fast iteration (UI work with a real backend):** `cd gui && npm run tauri -- dev`
 — vite dev server + debug Rust backend. Svelte/CSS/TS changes hot-reload
 instantly AND Tauri commands work; `src-tauri` edits rebuild and relaunch.
 **Caveat:** only `gui/src-tauri` is watched — changes in `crates/` (e.g.
-`icsp.rs` wiring tables) require restarting `cargo tauri dev`.
+`icsp.rs` wiring tables) require restarting `npm run tauri -- dev`.
 (`npm run dev` alone serves only the frontend — `invoke()` calls fail.)
 
 **Testing without hardware:** simulated-programmer mode reports a
@@ -28,7 +28,7 @@ env var (`MINIPRO_FAKE_PROGRAMMER` still works, deprecated).
 ```powershell
 cd gui
 $env:MINIPRO_SIMULATE_PROGRAMMER = "T76"
-cargo tauri dev
+npm run tauri -- dev
 # Back to real hardware in the same shell:
 Remove-Item Env:MINIPRO_SIMULATE_PROGRAMMER
 ```
@@ -61,7 +61,7 @@ Svelte event handlers so it remains testable there.
 # The running .exe locks the output binary on Windows — kill it first.
 Get-Process minipro-gui -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 1
-cd gui && cargo tauri build --no-bundle
+cd gui && npm run tauri -- build --no-bundle
 Start-Process "gui\src-tauri\target\release\minipro-gui.exe"
 ```
 
@@ -69,7 +69,7 @@ Start-Process "gui\src-tauri\target\release\minipro-gui.exe"
 embedded assets, CSP), integer-overflow behavior (debug panics, release
 wraps — relevant to protocol/checksum code), startup/parse performance
 (debug Rust is noticeably slower on the 19 MB database), and
-installer/resource bundling — the last only via full `cargo tauri build`,
+installer/resource bundling — the last only via full `npm run tauri -- build`,
 which is required during release prep.
 
 ## Button hierarchy and hover behavior
