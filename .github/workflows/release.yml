@@ -130,10 +130,15 @@ jobs:
           fi
           curl -fsSLO "https://nodejs.org/dist/v${VERSION}/${ARCHIVE}"
           if [ "$RUNNER_OS" = "macOS" ]; then
-            echo "${EXPECTED}  ${ARCHIVE}" | shasum -a 256 -c -
+            ACTUAL=$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')
           else
-            echo "${EXPECTED}  ${ARCHIVE}" | sha256sum -c -
+            ACTUAL=$(sha256sum "$ARCHIVE" | awk '{print $1}')
           fi
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::SHA-256 mismatch for $ARCHIVE: expected $EXPECTED, got $ACTUAL"
+            exit 1
+          fi
+          echo "SHA-256 verified: $ACTUAL"
           tar -xf "$ARCHIVE"
           BINDIR="$PWD/${ARCHIVE%.tar.*}/bin"
           echo "$BINDIR" >> "$GITHUB_PATH"
