@@ -280,6 +280,7 @@ gui/
         TerminalLog.svelte       — scrollable log panel with copy/clear
         DeviceSelector.svelte    — search + paginated IC list, custom-entry badges/entry points (syncs from external selection via $effect)
         CustomChipEditor.svelte  — unified Custom Device Entries modal (memory clone/update/delete + logic vector create/edit/copy/delete); all XML mutation stays behind Tauri commands
+        ConfirmDialog.svelte     — reusable controlled Skeleton/Zag alert dialog for explicit destructive confirmations (promise-mediated in the custom-entry editor)
         DiagnosticsPanel.svelte  — overcurrent, calibration, hardware check, firmware update, pin test, chip health check (collapsible; actions render as borderless menu rows via the shared `actionClass` string)
         ZifSocketDiagram.svelte  — ZIF socket placement diagram (right sidebar, below terminal log; shown when icspMode is "zif"); highlights bad pins in red with "PIN N" labels when pin test results are active, good occupied pins in green on pass
         IcspConnectorDiagram.svelte — ICSP connector diagram (right sidebar; shown when icspMode is "icsp" or "icsp_no_vcc"); renders pin numbering plus per-class signal wiring when a verified table exists
@@ -381,6 +382,21 @@ must call the shared guarded close helper; do not reintroduce direct
 same guard, while logic donor replacement is guarded against a separate
 voltage/pin-count/vector-matrix baseline so ordinary donor-search typing is
 not itself treated as vector replacement.
+
+Confirmations use `ConfirmDialog.svelte`, a controlled Skeleton/Zag
+`alertdialog`, rather than native Tauri `ask` prompts. The editor stores one
+active request containing the title/message/action label plus its promise
+resolver; concurrent destructive requests return false rather than stacking
+dialogs. Cancel is the initial focus, focus remains trapped while open,
+clicking the backdrop is intentionally inert, and Escape means cancel. Zag
+listens for Escape in capture phase and prevents it, so the editor's own
+bubble-phase Escape handler checks `defaultPrevented` before applying the
+focus-mode/import/help/close ordering. Do not bypass this layering: without
+it one Escape keypress can close both the confirmation and the parent editor.
+The confirmation buttons use an explicit `:focus` outline because WebView2
+does not necessarily render `:focus-visible` for programmatic initial focus.
+Delete-entry uses the same component; a future Save/Discard/Cancel flow still
+needs explicit validation-failure behavior before it is safe to add.
 
 Sidebar grouping must key logical entries by database kind + name. Memory
 and logic overlays are independent namespaces: the same name may legitimately
