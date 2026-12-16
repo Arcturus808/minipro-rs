@@ -980,88 +980,104 @@
 
         <div class="flex flex-wrap gap-1.5 mb-3">
           <button
-            class="btn px-2 py-1 text-sm"
+            class="btn px-2 py-1 text-sm border"
             onclick={() => selectOp("read")}
             disabled={$isRunning || isLogicDevice}
             class:opacity-60={!$selectedDevice || isLogicDevice}
             title={isLogicDevice ? "Not applicable for logic ICs" : undefined}
+            class:border-transparent={$activeOperation !== "read"}
             class:preset-tonal={$activeOperation !== "read"}
+            class:border-primary-500={$activeOperation === "read"}
             class:preset-tonal-primary={$activeOperation === "read"}
           >
             Read
           </button>
           <button
-            class="btn px-2 py-1 text-sm"
+            class="btn px-2 py-1 text-sm border"
             onclick={() => selectOp("write")}
             disabled={$isRunning || isLogicDevice}
             class:opacity-60={!$selectedDevice || isLogicDevice}
             title={isLogicDevice ? "Not applicable for logic ICs" : undefined}
+            class:border-transparent={$activeOperation !== "write"}
             class:preset-tonal={$activeOperation !== "write"}
+            class:border-primary-500={$activeOperation === "write"}
             class:preset-tonal-primary={$activeOperation === "write"}
           >
             Write
           </button>
           <button
-            class="btn px-2 py-1 text-sm"
+            class="btn px-2 py-1 text-sm border"
             onclick={() => selectOp("verify")}
             disabled={$isRunning || isLogicDevice}
             class:opacity-60={!$selectedDevice || isLogicDevice}
             title={isLogicDevice ? "Not applicable for logic ICs" : undefined}
+            class:border-transparent={$activeOperation !== "verify"}
             class:preset-tonal={$activeOperation !== "verify"}
+            class:border-primary-500={$activeOperation === "verify"}
             class:preset-tonal-primary={$activeOperation === "verify"}
           >
             Verify
           </button>
           <button
-            class="btn px-2 py-1 text-sm"
+            class="btn px-2 py-1 text-sm border"
             onclick={() => selectOp("erase")}
             disabled={$isRunning || isLogicDevice}
             class:opacity-60={!$selectedDevice || isLogicDevice}
             title={isLogicDevice ? "Not applicable for logic ICs" : undefined}
+            class:border-transparent={$activeOperation !== "erase"}
             class:preset-tonal={$activeOperation !== "erase"}
+            class:border-primary-500={$activeOperation === "erase"}
             class:preset-tonal-primary={$activeOperation === "erase"}
           >
             Erase
           </button>
           <button
-            class="btn px-2 py-1 text-sm"
+            class="btn px-2 py-1 text-sm border"
             onclick={() => selectOp("blank_check")}
             disabled={$isRunning || isLogicDevice}
             class:opacity-60={!$selectedDevice || isLogicDevice}
             title={isLogicDevice ? "Not applicable for logic ICs" : undefined}
+            class:border-transparent={$activeOperation !== "blank_check"}
             class:preset-tonal={$activeOperation !== "blank_check"}
+            class:border-primary-500={$activeOperation === "blank_check"}
             class:preset-tonal-primary={$activeOperation === "blank_check"}
           >
             Blank Check
           </button>
           <button
-            class="btn px-2 py-1 text-sm"
+            class="btn px-2 py-1 text-sm border"
             onclick={() => selectOp("chip_id")}
             disabled={$isRunning || isLogicDevice}
             class:opacity-60={!$selectedDevice || isLogicDevice}
             title={isLogicDevice ? "Not applicable for logic ICs" : undefined}
+            class:border-transparent={$activeOperation !== "chip_id"}
             class:preset-tonal={$activeOperation !== "chip_id"}
+            class:border-primary-500={$activeOperation === "chip_id"}
             class:preset-tonal-primary={$activeOperation === "chip_id"}
           >
             Chip ID
           </button>
           <button
-            class="btn px-2 py-1 text-sm"
+            class="btn px-2 py-1 text-sm border"
             onclick={() => selectOp("logic_test")}
             disabled={$isRunning || isNonLogicDevice}
             class:opacity-60={!$selectedDevice || isNonLogicDevice}
             title={isNonLogicDevice ? "Not applicable for this device type" : undefined}
+            class:border-transparent={$activeOperation !== "logic_test"}
             class:preset-tonal={$activeOperation !== "logic_test"}
+            class:border-primary-500={$activeOperation === "logic_test"}
             class:preset-tonal-primary={$activeOperation === "logic_test"}
           >
             Logic Test
           </button>
           <button
-            class="btn px-2 py-1 text-sm"
+            class="btn px-2 py-1 text-sm border"
             onclick={() => selectOp("config")}
             disabled={$isRunning || ($selectedDevice !== null && !$selectedDevice.config && !isSpiNor)}
             class:opacity-60={!$selectedDevice}
+            class:border-transparent={$activeOperation !== "config"}
             class:preset-tonal={$activeOperation !== "config"}
+            class:border-primary-500={$activeOperation === "config"}
             class:preset-tonal-primary={$activeOperation === "config"}
           >
             Config
