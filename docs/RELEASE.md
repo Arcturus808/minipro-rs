@@ -180,8 +180,17 @@ release pipeline remains the authority on packaging.
    library" — it drifts silently otherwise).
 2. Add a `## [X.Y.Z]` section to `CHANGELOG.md` (CI extracts this for
    release notes).
-3. Run `cargo generate-lockfile` and stage `Cargo.lock` +
-   `gui/src-tauri/Cargo.lock`.
+3. Resync the lockfiles' workspace-member version entries and stage
+   `Cargo.lock` + `gui/src-tauri/Cargo.lock`. Any cargo resolution command
+   does this minimally — `cargo metadata --format-version 1 > /dev/null`
+   in the root and again in `gui/src-tauri`; the resulting diff should be
+   only the bumped `version` lines (a handful per lockfile). Do **not** use
+   `cargo generate-lockfile` for this — it regenerates from scratch and
+   drifts every dependency to its newest semver-compatible release,
+   including crates requiring a rustc newer than the MSRV floor (observed
+   at the 0.16.0 release: it pulled `tauri-plugin-dialog` 2.9.0, which
+   requires Rust 1.94 against the GUI's 1.88 floor — and even the 1.93
+   dev toolchain).
 4. Run `cargo deny check` (supply-chain audit — see below).
 5. **Refresh stale screenshots** (`docs/screenshots/` — the same PNGs are
    embedded in the README and the forum post). Two drift causes:
