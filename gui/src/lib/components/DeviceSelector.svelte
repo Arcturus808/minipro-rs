@@ -1,10 +1,18 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { Store } from "@tauri-apps/plugin-store";
   import { selectedDevice, programmer, favorites, toggleFavorite } from "../stores/device";
   import CustomChipEditor from "./CustomChipEditor.svelte";
   import { customChipIdPrompt } from "../stores/operations";
+  import {
+    boundaryIndex,
+    buildNavSequence,
+    moveIndex,
+    navIndexOf,
+    navIndexOfName,
+    type NavSection,
+  } from "../deviceNav";
 
   interface SearchResult {
     name: string;
@@ -230,9 +238,18 @@
     }
   }
 
+  // Monotonic guard against out-of-order invoke responses: arrow-key
+  // auto-repeat fires selections faster than the backend answers them,
+  // and a late response must not overwrite the info of a newer selection
+  // (panels would show device A's data while device B is highlighted).
+  let selectSeq = 0;
+
   async function onSelect(name: string) {
+    const seq = ++selectSeq;
     selectedName = name;
-    selectedInfo = await invoke("select_device", { name });
+    const info = await invoke<any>("select_device", { name });
+    if (seq !== selectSeq) return;
+    selectedInfo = info;
     // Mark as already synced so the $selectedDevice effect below does not
     // overwrite searchQuery with the full device name — that would re-run
     // the search and collapse the results list to just the selection.
@@ -241,6 +258,7 @@
   }
 
   function onDeselect() {
+    selectSeq++; // invalidate any in-flight select
     selectedName = null;
     selectedInfo = null;
     selectedDevice.set(null);
@@ -276,6 +294,124 @@
   let pageItems = $derived(results.slice(start, start + PAGE_SIZE));
   let totalPages = $derived(Math.max(1, Math.ceil(results.length / PAGE_SIZE)));
   let displayItems = $derived(viewMode === "paginated" ? pageItems : results);
+
+  // ── Keyboard navigation ────────────────────────────────────────────────
+  // Single-select listbox semantics: arrow keys move the SELECTION itself
+  // (not just a cursor — click already selects in one step, so keyboard
+  // does too) and the browser scrolls the focused row into view as a
+  // consequence. The sequence is the visual row order across all three
+  // sections; see deviceNav.ts for the pure movement rules.
+  let listEl: HTMLDivElement | null = null;
+
+  let navSeq = $derived(
+    buildNavSequence(
+      (autodetectResults ?? []).map((r) => r.name),
+      favoritesCollapsed ? [] : favoriteItems.map((f) => f.name),
+      results.map((r) => r.name),
+    )
+  );
+
+  interface RowRef {
+    el: HTMLElement;
+    section: string;
+    name: string;
+  }
+
+  function rowEntries(): RowRef[] {
+    if (!listEl) return [];
+    return Array.from(listEl.querySelectorAll<HTMLElement>("[data-device-row]")).map((el) => ({
+      el,
+      section: el.dataset.deviceSection ?? "",
+      name: el.dataset.deviceName ?? "",
+    }));
+  }
+
+  // Current position in the sequence: the focused row wins (it is where
+  // the user's keys are), then the visible selected row, else "nowhere".
+  function navPos(): number {
+    const ae = document.activeElement as HTMLElement | null;
+    if (ae?.dataset?.deviceRow !== undefined) {
+      const i = navIndexOf(navSeq, ae.dataset.deviceSection as NavSection, ae.dataset.deviceName ?? "");
+      if (i >= 0) return i;
+    }
+    if (selectedName) {
+      const i = navIndexOfName(navSeq, selectedName);
+      if (i >= 0) return i;
+    }
+    return -1;
+  }
+
+  // Focus ordering under key-repeat: several navSelect calls overlap in
+  // flight, and only the newest may move focus (selection ordering is
+  // guarded separately in onSelect). Without this, rapid arrows could end
+  // with focus stranded one row behind the actual selection.
+  let navRun = 0;
+
+  async function navSelect(index: number) {
+    const entry = navSeq[index];
+    if (!entry) return;
+    const run = ++navRun;
+    // Paginated mode: crossing a page boundary flips the page first so
+    // navigation never dead-ends at the edge of the visible slice.
+    if (entry.section === "res" && viewMode === "paginated" && entry.resIndex !== undefined) {
+      const needed = Math.floor(entry.resIndex / PAGE_SIZE);
+      if (needed !== page) {
+        page = needed;
+        await tick();
+      }
+    }
+    if (selectedName !== entry.name) void onSelect(entry.name);
+    await tick();
+    if (run !== navRun) return;
+    const match = rowEntries().find((r) => r.section === entry.section && r.name === entry.name);
+    match?.el.focus();
+  }
+
+  async function navMove(delta: 1 | -1) {
+    if (navSeq.length === 0) return;
+    await navSelect(moveIndex(navSeq.length, navPos(), delta));
+  }
+
+  async function navBoundary(end: boolean) {
+    await navSelect(boundaryIndex(navSeq.length, end));
+  }
+
+  function onRowKeydown(e: KeyboardEvent) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      void navMove(1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      void navMove(-1);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      void navBoundary(false);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      void navBoundary(true);
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      const name = (e.currentTarget as HTMLElement).dataset.deviceName ?? "";
+      // Select-only: with selection-follows-arrows, Enter on the row you
+      // navigated to would otherwise DESELECT it — punishing the confirm
+      // habit. Deselection stays available on the footer's Clear button.
+      if (name && selectedName !== name) void onSelect(name);
+    }
+  }
+
+  function onSearchInputKeydown(e: KeyboardEvent) {
+    if (e.key === "Enter") {
+      onSearch();
+    } else if (e.key === "ArrowDown") {
+      // Combobox-style entry into the list: move relative to the selected
+      // row when it is visible, else land on the first row.
+      e.preventDefault();
+      void navMove(1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      void navMove(-1);
+    }
+  }
 </script>
 
 <div class="card preset-filled-surface-100-900 border border-surface-200-800 flex flex-col h-full">
@@ -286,7 +422,7 @@
       bind:value={searchQuery}
       placeholder="Search devices..."
       class="w-full rounded border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-surface-950-50 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-      onkeydown={(e) => { if (e.key === 'Enter') onSearch(); }}
+      onkeydown={onSearchInputKeydown}
     />
     <div class="flex justify-end mt-1">
       <button
@@ -318,7 +454,7 @@
     {/if}
   </header>
 
-  <div class="flex-1 overflow-auto p-2">
+  <div class="flex-1 overflow-auto p-2" bind:this={listEl}>
     {#if $customChipIdPrompt}
       <div class="mb-2 rounded border px-2 py-2 text-xs" style="background: var(--caution-bg); border-color: var(--caution-border); color: var(--caution-text);">
         <div>Chip ID mismatch with no database match. If this is a compatible second-source part, create a custom entry and test carefully.</div>
@@ -347,9 +483,9 @@
         {#if autodetectError}
           <p class="text-xs text-red-500 px-1">{autodetectError}</p>
         {:else if autodetectResults && autodetectResults.length > 0}
-          <ul class="divide-y divide-surface-200-800">
+          <ul class="divide-y divide-surface-200-800" role="listbox" aria-label="Autodetect matches">
             {#each autodetectResults as item}
-              <li>{@render starRow(item.name, item.manufacturer, item.custom ?? false, item.custom_override ?? false)}</li>
+              <li role="presentation">{@render starRow(item.name, "auto", item.manufacturer, item.custom ?? false, item.custom_override ?? false)}</li>
             {/each}
           </ul>
         {:else if autodetectJedecId === "0x0000"}
@@ -365,13 +501,17 @@
       </div>
     {/if}
 
-    {#snippet starRow(name: string, manufacturer?: string, custom = false, customOverride = false)}
+    {#snippet starRow(name: string, section: string, manufacturer?: string, custom = false, customOverride = false)}
       <div
         class={`w-full text-left py-2 px-3 transition-colors flex items-center gap-2 ${selectedName === name ? 'bg-primary-500/10 border-l-4 border-primary-500' : 'hover:bg-surface-200-800 border-l-4 border-transparent'}`}
-        role="button"
-        tabindex="0"
+        role="option"
+        aria-selected={selectedName === name}
+        data-device-row
+        data-device-section={section}
+        data-device-name={name}
+        tabindex={selectedName === name ? 0 : -1}
         onclick={() => selectedName === name ? onDeselect() : onSelect(name)}
-        onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectedName === name ? onDeselect() : onSelect(name); } }}
+        onkeydown={onRowKeydown}
       >
         <button
           class="shrink-0 rounded p-0.5 hover:bg-surface-200-800"
@@ -419,9 +559,9 @@
           Favorites ({favoriteItems.length})
         </button>
         {#if !favoritesCollapsed}
-          <ul class="divide-y divide-surface-200-800">
+          <ul class="divide-y divide-surface-200-800" role="listbox" aria-label="Favorites">
             {#each favoriteItems as fav}
-              <li>{@render starRow(fav.name, fav.manufacturer || undefined)}</li>
+              <li role="presentation">{@render starRow(fav.name, "fav", fav.manufacturer || undefined)}</li>
             {/each}
           </ul>
         {/if}
@@ -457,9 +597,9 @@
           </button>
         </div>
       </div>
-      <ul class="divide-y divide-surface-200-800">
+      <ul class="divide-y divide-surface-200-800" role="listbox" aria-label="Device search results">
         {#each displayItems as item}
-          <li>{@render starRow(item.name, item.manufacturer, item.custom ?? false, item.custom_override ?? false)}</li>
+          <li role="presentation">{@render starRow(item.name, "res", item.manufacturer, item.custom ?? false, item.custom_override ?? false)}</li>
         {/each}
       </ul>
       {#if viewMode === "paginated" && results.length > PAGE_SIZE}

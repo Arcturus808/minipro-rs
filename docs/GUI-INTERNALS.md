@@ -278,7 +278,7 @@ gui/
       components/
         HexViewer.svelte         — hex dump with offset/hex/ascii, save/open/clear, in-place editing, smart diff (Compare button)
         TerminalLog.svelte       — scrollable log panel with copy/clear
-        DeviceSelector.svelte    — search + paginated IC list, custom-entry badges/entry points (syncs from external selection via $effect)
+        DeviceSelector.svelte    — search + paginated IC list, custom-entry badges/entry points (syncs from external selection via $effect). Keyboard model: single-select listbox — arrows move the selection itself across the visual row sequence (autodetect → favorites → results, DOM order), page boundaries flip pages in paginated mode, ArrowDown/Up in the search input enters the list combobox-style, Home/End jump to the ends. Enter/Space on rows is select-only (Enter-as-deselect would punish the confirm habit after arrow navigation); deselect lives on the footer Clear button. Rows are roving-tabindex `role="option"` (0 only on the selected row, so Tab enters the list at the selection; with nothing selected the entry path is search-input arrows). Selection ordering is monotonic-guarded against key-repeat invoke races (`selectSeq`), and focus ordering against overlapping navigation ticks (`navRun`).
         CustomChipEditor.svelte  — unified Custom Device Entries modal (memory clone/update/delete + logic vector create/edit/copy/delete); all XML mutation stays behind Tauri commands
         ConfirmDialog.svelte     — reusable controlled Skeleton/Zag alert dialog for explicit destructive confirmations (promise-mediated in the custom-entry editor)
         DiagnosticsPanel.svelte  — overcurrent, calibration, hardware check, firmware update, pin test, chip health check (collapsible; actions render as borderless menu rows via the shared `actionClass` string)
@@ -292,6 +292,7 @@ gui/
         ProgressPanel.svelte     — operation progress + cancel
       customChips.ts             — typed custom-chip command invoke boundary (camelCase nested inputs)
       logicVectorEditing.ts      — pure vector-document matrix/history helpers (immutable transactions, undo/redo stacks, geometry resize) with Vitest coverage
+      deviceNav.ts               — pure device-list navigation helpers (visual-order sequence construction, section-aware position resolution, clamped movement) with Vitest coverage
       file-dialog.ts             — Tauri dialog wrappers (file open/save, directory picker)
   src-tauri/
     src/
