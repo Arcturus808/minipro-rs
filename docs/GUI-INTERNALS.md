@@ -87,6 +87,17 @@ light-theme surface tint directly while preserving the dark-theme filter
 behavior. Do not reintroduce per-button hover tint classes; tune that single
 override if hover feedback needs adjustment.
 
+Selection states are mutually exclusive classes, never base-plus-conditional:
+write `class:preset-tonal={!selected}` + `class:preset-tonal-primary={selected}`
+rather than a static `preset-tonal` base with `class:preset-tonal-primary`
+layered on. The two utilities have equal specificity, and Tailwind emits
+neutral `.preset-tonal` after `.preset-tonal-primary` in the bundle, so the
+layered form renders the neutral 5% tint over the primary one and the
+selected state becomes invisible (this regression shipped silently in the
+operations row during the preset migration and was caught in release-prep
+screenshot review). The same applies to any colored tonal/filled variant
+combined with its neutral counterpart.
+
 Skeleton Svelte component implementations (for example `Segment`) keep utility
 classes inside `node_modules`, which Tailwind v4 does not scan by default.
 `app.css` therefore contains an intentional

@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-15
+
 ### Added
 
 - **User-defined chip entries with overlay database and GUI editor** — `custom-infoic.xml` and `custom-logicic.xml` in the per-user data directory merge over the active base database, so user entries are available to the CLI, TUI, and GUI without copying or replacing the multi-megabyte vendor XML files. The GUI custom-chip editor clones a ranked built-in donor while preserving protocol, pin routing, package flags, and unknown attributes; supports multi-programmer sections, aliases, notes, chip IDs, numeric geometry/timing overrides, dry-run validation, update, and delete; and opens reactively from the device panel, empty search, SPI autodetect with no match, or a chip-ID mismatch with no database match. Overlay entries win name collisions for deliberate overrides, writes are atomic with malformed-file backups, GUI search marks custom entries in emerald (amber for built-in overrides) with a selected-device "User-defined" line, and the TUI marks custom entries with `*`.

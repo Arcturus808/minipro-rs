@@ -150,10 +150,14 @@ Window title bar in frame (do NOT crop). Version badge reads current.
 ### `minipro_rs_cnf_lt.png` (851×631)
 
 GUI Config panel crop, light theme. Select `ATTINY85V@DIP8`, open Config,
-fuse values read live off the chip (an unmodified ATtiny85V shows LF 0x62 /
-HF 0xD9 / EF 0xF8 / LOCK 0xFF as in the current shot). The crop spans the
-Operations bar through the fuse panels — no app header in frame. Region
-capture, no processing crop.
+then click the read-config-from-chip button and let the read complete before
+capturing — the panel opens pre-populated with database defaults that look
+identical to live values, so without the explicit read the crop silently
+shows factory defaults instead of the chip (this exact mistake happened in
+the v0.16.0 session; caught only because the TUI cross-check disagreed).
+Fuse values vary with the chip's programming history — the continuity anchor
+is the flash CRC, not fuse values. The crop spans the Operations bar through
+the fuse panels — no app header in frame. Region capture, no processing crop.
 
 ### `minipro_rs_tui.png` (1115×587)
 
