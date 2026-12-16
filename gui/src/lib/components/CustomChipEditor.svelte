@@ -33,6 +33,7 @@
     type CustomImportPreview,
     type ChipFormInput,
   } from "../customChips";
+  import { moveIndex, boundaryIndex } from "../deviceNav";
   import { pickOpenFile, pickSaveFile } from "../file-dialog";
   import { settings, setSetting } from "../stores/settings";
   import ConfirmDialog from "./ConfirmDialog.svelte";
@@ -481,6 +482,33 @@
 
   async function requestSelectLogical(entry: LogicalEntry) {
     if (await confirmDiscardChanges("Switching entries", "Discard and switch")) selectLogical(entry);
+  }
+
+  /** Second line under an entry name in the sidebar — also surfaced in
+   *  full via the row tooltip, since the sidebar width truncates it. */
+  function entryMetaLine(entry: LogicalEntry): string {
+    const detail = entry.database !== "infoic"
+      ? "logic vectors"
+      : `${entry.sections.length} programmer section${entry.sections.length === 1 ? "" : "s"}`;
+    return `${entry.group} · ${detail}`;
+  }
+
+  /** Arrow-key movement in the entries sidebar: moves DOM focus between
+   *  the row buttons without activating anything — activation loads an
+   *  entry into the editor (possibly through the unsaved-changes guard),
+   *  so it stays a deliberate Enter/click. Checkboxes are skipped: from
+   *  any control of row `index`, arrows land on the next row's button. */
+  function keydownEntryRow(e: KeyboardEvent, index: number) {
+    const len = logicalEntries.length;
+    let target = -1;
+    if (e.key === "ArrowDown") target = moveIndex(len, index, 1);
+    else if (e.key === "ArrowUp") target = moveIndex(len, index, -1);
+    else if (e.key === "Home") target = boundaryIndex(len, false);
+    else if (e.key === "End") target = boundaryIndex(len, true);
+    else return;
+    e.preventDefault();
+    if (target < 0 || target === index) return;
+    modalEl?.querySelector<HTMLButtonElement>(`[data-entry-index="${target}"]`)?.focus();
   }
 
   async function loadEntries() {
@@ -989,7 +1017,7 @@
           {#if logicalEntries.length === 0}
             <p class="text-xs opacity-50 py-3">No custom entries yet.</p>
           {:else}
-            {#each logicalEntries as entry (entry.database + entry.name)}
+            {#each logicalEntries as entry, i (entry.database + entry.name)}
               {@const key = `${entry.database}:${entry.name.toLowerCase()}`}
               <div class="entry-item">
                 <input
@@ -997,15 +1025,18 @@
                   class="entry-check"
                   checked={exportSelection.has(key)}
                   onchange={() => toggleExportSelect(key)}
+                  onkeydown={(e) => keydownEntryRow(e, i)}
                   title="Select for export"
                 />
                 <button
                   class="entry-row {mode === 'update' && originalName === entry.name && (entryKind === 'logic') === logicalEntryIsLogic(entry) ? 'entry-row-active' : ''}"
+                  data-entry-index={i}
                   onclick={() => void requestSelectLogical(entry)}
-                  title={`Edit ${entry.name}`}
+                  onkeydown={(e) => keydownEntryRow(e, i)}
+                  title={`Edit ${entry.name} — ${entryMetaLine(entry)}`}
                 >
                   <span class="entry-name font-mono text-xs font-semibold">{entry.name}</span>
-                  <span class="text-[11px] opacity-70 truncate">{entry.group} · {entry.database !== 'infoic' ? 'logic vectors' : `${entry.sections.length} programmer section${entry.sections.length === 1 ? '' : 's'}`}</span>
+                  <span class="text-[11px] opacity-70 truncate">{entryMetaLine(entry)}</span>
                 </button>
               </div>
             {/each}

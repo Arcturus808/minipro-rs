@@ -254,7 +254,13 @@ shared by memory, logic, import-preview, normal, and focus layouts and never
 participates in dirty snapshots.
 
 The fixed-width entry sidebar handles long primary names by wrapping them to
-at most two lines and exposing the full name in the row tooltip. Horizontal
+at most two lines and exposing the full name in the row tooltip; the tooltip
+also carries the complete manufacturer/section metadata line, which the
+sidebar width truncates. Arrow keys in the sidebar move DOM focus between
+entry rows (Home/End jump to the ends, reusing the `deviceNav` movement
+helpers) without activating anything — loading an entry passes through the
+unsaved-changes guard, so activation stays a deliberate Enter/click rather
+than following the cursor the way device-selector selection does. Horizontal
 scrolling and a continuously draggable sidebar splitter are deliberate
 non-goals for now: the former is poor navigation ergonomics, while focus mode
 and whole-modal resizing already cover the workspace-pressure use cases.
