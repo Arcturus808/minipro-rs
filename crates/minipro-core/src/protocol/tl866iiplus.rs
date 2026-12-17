@@ -1862,7 +1862,7 @@ impl Protocol for Tl866iiPlusProtocol {
         if self.is_t48 {
             return pin_test_t48(self, usb, device, pin_map);
         }
-        pin_test_tl866(usb, device, pin_map)
+        pin_test_tl866(self, usb, device, pin_map)
     }
 
     fn firmware_update(&self, usb: &UsbDevice, firmware: &[u8]) -> Result<()> {
@@ -2400,12 +2400,26 @@ pub(super) fn logic_ic_test_tl866(usb: &UsbDevice, device: &Device) -> Result<Lo
 /// [0..4]      version  (LE32)   must have (version & 0xffff0000) == 0xf8cc0000
 /// [4..8]      file CRC (LE32)   must equal ~crc32(covered regions)
 /// [8..1032]   XOR table (1024 bytes)
-/// Pin-contact test shared by TL866II+ and T76.
+/// TL866II+ pin-contact test.
 ///
-/// Mirrors `tl866iiplus_pin_test` from the upstream C source.
+/// Mirrors `tl866iiplus_pin_test` from the upstream C source, with one
+/// structural addition: the bit-bang measurement is only valid with the
+/// pin drivers idle and the chip unpowered. The test works by driving the
+/// chip's GND pins HIGH and injecting current through the unpowered chip's
+/// substrate diode network — a connected pin overrides its weak pull and
+/// reads HIGH, an open one does not. Inside an active transaction that
+/// physics is impossible: VCC is applied to the chip and the GND pins are
+/// hard-routed through the power mux (a domain the `0x2D-0x36` bit-bang
+/// commands cannot override), so no substrate current flows and connected
+/// pins read as open. Upstream and XGPro both run pin detect before any
+/// transaction begins; every caller here reaches us inside one, so — like
+/// the T48 `0x3E` path — end the transaction, measure, then re-begin to
+/// leave the caller's state untouched.
+///
 /// Returns `Ok(PinTestResult)` with a list of bad device pin numbers
 /// (empty if all pins contacted successfully).
 pub(super) fn pin_test_tl866(
+    proto: &Tl866iiPlusProtocol,
     usb: &UsbDevice,
     device: &Device,
     pin_map: &crate::database::PinMap,
@@ -2415,6 +2429,55 @@ pub(super) fn pin_test_tl866(
     let x_pin = d_pins / 2; // split: left / right halves
     let pno = p_pins - d_pins; // pin offset for right-half mapping
 
+    if device.flags.custom_protocol {
+        // Bit-bang sessions have no END_TRANS packet — mirrors
+        // handle::end_transaction's reset_state path.
+        proto.reset_state(usb)?;
+    } else {
+        proto.end_transaction(usb)?;
+    }
+    // Let the chip's rail capacitance bleed off before measuring — the
+    // transaction just cut power and a still-charged rail mimics good
+    // contact on powered pins / corrupts the substrate-injection balance.
+    // (Upstream never needed this: it never powered up first.)
+    std::thread::sleep(std::time::Duration::from_millis(20));
+
+    let measurement = bit_bang_pin_states(usb, pin_map);
+
+    // Restore the caller's transaction however the measurement went — the
+    // handle's device state implies a live transaction. If re-beginning
+    // fails the operation is dead either way; surface that error first.
+    proto.begin_transaction(usb, device, 0)?;
+    let pins = measurement?;
+
+    // ── Check contact for each masked pin ────────────────────────────────
+    let mut bad_pins = Vec::new();
+    let mut expected_pins = Vec::new();
+    for &p_pin in &pin_map.mask {
+        let p = p_pin as usize;
+        if !(1..=40).contains(&p) {
+            continue;
+        }
+        let d_pin = if p > x_pin { p - pno } else { p };
+        expected_pins.push(d_pin as u16);
+        if pins[p - 1] == 0 {
+            bad_pins.push(d_pin as u16);
+        }
+    }
+
+    Ok(crate::protocol::PinTestResult {
+        bad_pins,
+        expected_pins,
+        untestable_pins: gnd_device_pins(&pin_map.gnd_table, x_pin, pno),
+    })
+}
+
+/// The upstream bit-bang sequence, verbatim: drive GND pins HIGH, then for
+/// each half of the socket pull the opposite half against the measured one
+/// and read back per-pin levels. Returns the 40 ZIF pin states (nonzero =
+/// contact through the chip's substrate network). Self-contained — ends
+/// with END_TRANS as upstream does (harmless on idle drivers).
+fn bit_bang_pin_states(usb: &UsbDevice, pin_map: &crate::database::PinMap) -> Result<[u8; 40]> {
     let mut msg = [0u8; 48];
     let mut pins = [0u8; 40];
 
@@ -2496,26 +2559,7 @@ pub(super) fn pin_test_tl866(
     end[0] = CMD_END_TRANS;
     usb.msg_send(&end)?;
 
-    // ── Step 14: Check contact for each masked pin ────────────────────────
-    let mut bad_pins = Vec::new();
-    let mut expected_pins = Vec::new();
-    for &p_pin in &pin_map.mask {
-        let p = p_pin as usize;
-        if !(1..=40).contains(&p) {
-            continue;
-        }
-        let d_pin = if p > x_pin { p - pno } else { p };
-        expected_pins.push(d_pin as u16);
-        if pins[p - 1] == 0 {
-            bad_pins.push(d_pin as u16);
-        }
-    }
-
-    Ok(crate::protocol::PinTestResult {
-        bad_pins,
-        expected_pins,
-        untestable_pins: gnd_device_pins(&pin_map.gnd_table, x_pin, pno),
-    })
+    Ok(pins)
 }
 
 /// Translate ZIF-pin `<gnd>` entries to device-pin numbers with the same
