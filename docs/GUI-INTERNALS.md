@@ -677,7 +677,10 @@ matches XGPro's "Pin Detect" feature.
 panel runs the pin test automatically before read, write, verify, erase,
 blank check, chip ID, and config (fuse read/write) operations. When
 checked (default, matching XGPro), the test runs after `begin_transaction`
-and before the operation-specific command. The result is emitted to the
+and before the operation-specific command — the measurement itself must
+happen on idle pin drivers, so the protocol implementations end the
+transaction, measure, and re-begin internally (see the per-model notes
+below and KNOWN-BUGS.md). The result is emitted to the
 ZIF diagram on both pass and fail (`emit_pin_test_result` is
 unconditional — a pass proves the check ran and shows which pins were
 measured). If bad pins are found, the operation is aborted.
@@ -726,6 +729,19 @@ renders them neutral gray with a `GND — not testable` legend entry;
 the same set drives the TUI's white cells. Note coverage is still implicit —
 upstream's T48 pin-test MR (!315) makes the same point: a floating GND
 fails every other pin anyway.
+
+The TL866II+ path (`pin_test_tl866` in `tl866iiplus.rs`) ports upstream's
+bit-bang sequence (commands `0x2D`–`0x36`: drive the chip's GND pins
+HIGH, then per half of the socket pull the opposite half against the
+measured one and read per-pin levels — a connected pin overrides its
+pull through the unpowered chip's substrate diode network). Like the
+T48, the measurement is only valid with pin drivers idle: inside a
+transaction the chip is powered and its GND pins are hard-routed through
+the power mux, so every pin reads open — this produced mass false
+bad-pin reports on real hardware until the path was fixed to end the
+transaction, settle 20 ms, measure, and re-begin (see KNOWN-BUGS.md —
+the fix mirrors the T48 dance below, including the error-captured
+measurement so the caller's transaction is always restored).
 
 The T48 path (`pin_test_t48` in `tl866iiplus.rs`) uses XGPro's own
 single-command protocol — `0x3E` carrying the device `variant` as chip

@@ -624,6 +624,45 @@ garbage by design. Also confirmed from the same capture: the request's
 `chip_id` field is ignored (all values return identical responses); the
 bitmap is `resp[8..13]` LSB-first, bit set = contact.
 
+## TL866II+ pin test read garbage inside a transaction — same idle-driver constraint as T48 (fixed)
+
+The TL866II+ bit-bang pin test (`pin_test_tl866`) has the same
+idle-driver requirement as the T48 `0x3E` path, but the port ran the
+upstream sequence verbatim wherever the caller invoked it — and every
+minipro-rs frontend invokes the pre-op pin check *inside* the live
+operation transaction (upstream runs it transactionless in `main`, so
+the verbatim port was wrong in context). The failure is structural, not
+noise: the test injects current through the *unpowered* chip's substrate
+diode network by driving the chip's GND pins HIGH (`SET_DIR` marks them
+output, `SET_OUT` raises them) and reading whether each tested pin
+overrides its weak pull. Inside a transaction the firmware has applied
+the device's voltage routing — VCC is live on the chip and the GND pins
+are hard-routed through the power mux, which the `0x2D`–`0x36` bit-bang
+domain cannot override — so no substrate current flows, pulls win, and
+connected pins read as open. Symptom: most pins reported bad in a
+structured chip-geometry-dependent pattern (pins near live rails pass
+trivially) while XGpro and upstream C minipro passed the same chip in
+the same socket. First external bug report (GitLab work item #16,
+tonig1485) — the TL866II+ path had never been validated on real
+hardware; only T48/T76 had.
+
+**Fix:** `pin_test_tl866` now mirrors the T48 dance — end the
+transaction (`reset_state` for `custom_protocol` bit-bang sessions,
+matching `handle::end_transaction`), wait 20 ms for the chip's rail
+capacitance to bleed off (upstream never needed this: it never powered
+up first), measure, then re-issue `begin_transaction`. The re-begin is
+unconditional because `pin_contact_check` is only reachable with an
+active transaction (`handle.device` is `Some` only between begin and
+end). The measurement runs with error capture so the caller's
+transaction is restored even when a USB transfer fails mid-bit-bang.
+Do not hoist the measurement above the end-transaction or skip the
+re-begin — same rule as the T48. A latent second bug went with the old
+code: the bit-bang's trailing `END_TRANS` destroyed the caller's
+transaction even when the test passed; it is now harmless because the
+protocol re-begins afterward. Note the T76 path (`pin_test_t76`) does
+its own bitstream-invalidating re-begin for the same reason — the
+constraint is family-wide.
+
 ## T76 all-zeros chip ID / reads on one physical chip can be silicon marginality (environmental)
 
 Observed on a pair of ATTINY85V DIP-8 parts: chip A reads

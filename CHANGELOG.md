@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Pin contact check reported false bad pins on TL866II+** — the bit-bang pin test ran inside the live operation transaction, where the measurement is physically impossible: the test injects current through the unpowered chip's substrate diode network by driving its GND pins HIGH, but an active transaction applies VCC to the chip and hard-routes the GND pins through the power mux (a domain the bit-bang commands cannot override), so connected pins read as open and the check failed with structured false failures — most pins reported bad on known-good chips while XGpro and upstream C minipro passed on the same hardware. The TL866II+ path now mirrors the hardware-verified T48 pattern: end the transaction, measure on idle drivers after a brief power-settling delay, then re-begin so the caller's transaction state is restored transparently. This also fixes a latent second bug — the bit-bang sequence's trailing `END_TRANS` previously destroyed the caller's transaction state even when the test passed. All three frontends (CLI `-z`, TUI, GUI) were affected; the path had never been validated on real TL866II+ hardware. (Reported by tonig1485 on GitLab, issue #16.)
+
 ## [0.16.0] - 2026-12-15
 
 ### Added
