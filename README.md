@@ -558,7 +558,7 @@ For hand-editing the overlay files directly — multi-entry work, generated or b
 | Programmer | Read | Write | Erase | Verify | Chip ID | Fuses | JEDEC | Logic Test | Pin Check | Firmware Update | Hardware Test |
 |------------|------|-------|-------|--------|---------|-------|-------|------------|-----------|-----------------|---------------|
 | **TL866A / TL866CS** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌² | ✅ | ❌⁵ |
-| **TL866II+** | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ✅¹ |
+| **TL866II+** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅¹ | ✅¹ | ✅¹ | ✅ | ✅¹ | ✅¹ |
 | **T48** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **T56** | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ✅¹ | ❌⁵ | ❌³ | ✅¹ | ✅¹ |
 | **T76** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅¹ | ✅ | ✅ | ✅ | ✅¹ | ✅¹ |
@@ -569,6 +569,8 @@ For hand-editing the overlay files directly — multi-entry work, generated or b
 - ❌² **Hardware limitation** — the TL866A/CS firmware does not support the pull-up/pull-down pin contact check commands.
 - ❌³ **Not applicable** — the T56 handles pin control inside FPGA bitstream algorithms and has no known standalone contact-test command; the C minipro implements none for it either. (The T76 was once believed to share this limitation — its `0x3E` command looked like adapter-init only and the [xgecu-pro](https://github.com/jfabienke/xgecu-pro) project reported it "measured nothing and corrupted every read". That corruption was the detect leaving the FPGA in pin-sense mode; `0x3E` does return a 48-pin contact bitmap, and our implementation re-uploads the bitstream afterward — implemented and hardware-validated here.)
 - ❌⁵ **Unknown** — support status unclear; not yet verified against official XGecu software.
+
+> **TL866II+ note:** Validated on real hardware (firmware 04.2.132) through an external field report: read, erase, write, write-back and verify on parallel NOR flash (Winbond W49F002U, SST 29EE010), blank-read and chip ID on EPROM (M27C512 — correct all-`0xFF` blank fill and `0x203D` ID), and the pin contact check with per-pin fault resolution — seated chips pass, an empty socket reports every pin bad, and a single insulated pin is flagged alone. Fuses, JEDEC autodetect, logic test, firmware update, and hardware self-test remain untested on real hardware (✅¹ above).
 
 > **T48 note:** Validated on real hardware (firmware 00.1.35): SPI NOR read/erase/write/verify byte-exact (W25X20CL), SPI JEDEC autodetect, chip ID (SPI NOR + AVR signature), logic IC test (7408), fuse read/write (ATMEGA328P), pin contact check, and hardware self-test. Firmware update validated separately: `00.1.03` → `00.1.35` in ~5 s via the downloaded image (GUI + CLI `-F`).
 
