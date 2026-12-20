@@ -663,6 +663,13 @@ protocol re-begins afterward. Note the T76 path (`pin_test_t76`) does
 its own bitstream-invalidating re-begin for the same reason — the
 constraint is family-wide.
 
+**Validated on real TL866II+ hardware** (the reporter, firmware
+04.2.132, M27C512@DIP28): seated chip passes, empty socket reports all
+pins bad, and one insulated pin reports exactly that pin bad with all
+others passing — spatially resolved proof of genuine measurement, not
+a vacuous pass. The TL866II+ pin-test path thereby joins T48/T76 as
+hardware-verified.
+
 ## T76 all-zeros chip ID / reads on one physical chip can be silicon marginality (environmental)
 
 Observed on a pair of ATTINY85V DIP-8 parts: chip A reads
