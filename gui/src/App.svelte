@@ -941,7 +941,11 @@
       <div class="flex-1 min-h-0">
         <DeviceSelector />
       </div>
-      <div class="shrink-0">
+      <!-- Diagnostics is capped at half the sidebar with internal scroll:
+           result cards (health check, SRAM test) grow the panel, and
+           uncapped shrink-0 would let them compress the device selector
+           into illegible overlap. The cap doubles as the selector's floor. -->
+      <div class="shrink-0 max-h-[50%] overflow-y-auto">
         <DiagnosticsPanel />
       </div>
     </aside>
