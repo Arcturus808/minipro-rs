@@ -901,7 +901,11 @@ instability regions (4 KiB buckets), analysis notes, and — when
 `consensusB64` is present — a "Save consensus dump" button routing through
 `pickSaveFile` + `save_bytes_to_file` (absent when passes all agree —
 nothing to reconstruct). A "Clear" button in the card header dismisses
-the result. Read-only: the command never writes
+the result. Only the verdict header and pass-count line render by default —
+everything below them sits in a collapsed `<details>` disclosure (see the
+sidebar layout contract under "SRAM test" for why cards must stay short);
+the full detail is always duplicated in the terminal log regardless.
+Read-only: the command never writes
 to the chip. See `docs/CLI-INTERNALS.md` "Health check" for the analysis
 semantics and transport limitations.
 
@@ -917,6 +921,53 @@ notes. Core op functions no longer take a `check_device_id` parameter
 `check_device_id` *option* remains, gating the explicit pre-operation
 ID check — `read_chip_to_bytes` previously relied on the parameter and
 now runs the same explicit pre-check as `do_read`.
+
+## SRAM test (GUI)
+
+Diagnostics → "SRAM Test" invokes `run_sram_test` — enabled only for
+volatile-SRAM ("(TEST)" protocol-class) devices because the test
+overwrites the whole chip with fill patterns while keeping it powered
+(the point: SRAM contents don't survive power-off, so the patterns must
+be written and verified in a single powered session). Params:
+`icspMode`, `pinCheck: true` (pre-op pin gate). The backend runs
+`operations::sram_test` and emits progress on the standard `"progress"`
+channel as bytes written+verified across all patterns
+(`2 × size × pattern count` total), so the default "bytes" unit label in
+ProgressPanel is correct as-is.
+
+**Store wiring matters here:** the command holds the global backend op
+lock, so `runSramTest` mirrors `runOp`'s store protocol — sets
+`isRunning`/`currentOperation` (`"SRAM test"`)/`progress` at the start
+and clears all three in `finally`. This is what renders ProgressPanel
+(its events were always emitted; nothing watched them before) *and* what
+disables the operations-panel controls honestly for the duration. Do not
+revert to a bare local running-flag — that combination (lock held
+backend-side, controls looking clickable frontend-side) produced raw
+"Another operation is already running" errors. `sramTestEnabled` also
+includes `!$isRunning` for the same reason in the other direction.
+
+The result card renders a one-line color-coded verdict (`n/total patterns
+passed` — green when all pass, amber otherwise) plus bytes-per-pattern,
+with the per-pattern rows (name, first mismatch address/expected/actual)
+in a collapsed `<details>` disclosure — every row is already in the
+terminal log verbatim, so the card's job is a persistent glanceable
+verdict, not detail. Keep it collapsed-by-default: it must survive the
+retest-compare workflow (test → reseat/swap chip → retest → compare)
+without monopolizing the sidebar.
+
+**Sidebar layout contract (App.svelte):** the left sidebar is a flex
+column in which DeviceSelector takes `flex-1 min-h-0` (absorbs all
+compression) and the DiagnosticsPanel wrapper is `shrink-0` (demands its
+natural height). Uncapped, any sufficiently tall diagnostics content
+compresses the selector toward zero and its incompressible rows overlap
+illegibly — this is a layout-constraint defect, not a content problem,
+and it bites *any* tall card, not just these two. The wrapper therefore
+carries `max-h-[50%] overflow-y-auto`: the panel can never take more
+than half the sidebar, which incidentally guarantees the selector the
+other half as its floor. The percentage resolves because the whole chain
+(`h-screen` root → `main flex-1` → stretched `aside`) is definite-height.
+Any future diagnostics card must respect the same discipline: short
+always-visible summary, detail behind disclosure or in the log.
 
 ## ICSP wiring diagrams (IcspConnectorDiagram.svelte)
 

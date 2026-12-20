@@ -4,6 +4,7 @@
   import { logs } from "../stores/logs";
   import { doFirmwareUpdate } from "../stores/operations";
   import { doPinTest, pinTestResult, pinTestRunning, clearPinTestResult } from "../stores/operations";
+  import { isRunning, currentOperation, progress } from "../stores/operations";
   import { settings } from "../stores/settings";
   import { pickOpenFile, pickSaveFile, confirmDialog } from "../file-dialog";
   import { PIN_TEST_SUPPORTED, t76PinTestOk, hasPinMap } from "../pinTest";
@@ -351,12 +352,18 @@
   let sramResult = $state<SramTestResult | null>(null);
 
   const sramTestEnabled = $derived(
-    $programmer !== null && ($selectedDevice?.volatile_sram ?? false) && !sramRunning,
+    $programmer !== null && ($selectedDevice?.volatile_sram ?? false) && !sramRunning && !$isRunning,
   );
 
   async function runSramTest() {
     sramRunning = true;
     sramResult = null;
+    // The backend holds the global op lock and emits standard progress
+    // events — mirror runOp's store protocol so ProgressPanel renders and
+    // the operation buttons disable honestly for the duration.
+    isRunning.set(true);
+    currentOperation.set("SRAM test");
+    progress.set(null);
     try {
       sramResult = await invoke<SramTestResult>("run_sram_test", {
         icspMode: $settings.icspMode,
@@ -366,6 +373,9 @@
       logs.error(`SRAM test failed: ${e}`);
       await refreshProgrammer();
     } finally {
+      isRunning.set(false);
+      currentOperation.set(null);
+      progress.set(null);
       sramRunning = false;
     }
   }
@@ -469,45 +479,48 @@
               ({healthResult.uniqueChipIds.join(", ")})
             {/if}
           </div>
-          {#if healthResult.unstableBytes > 0}
-            <div>
-              Unstable bytes: <span class="font-semibold">{healthResult.unstableBytes}</span>
-              — flips 0→1: {healthResult.flipsUp}, 1→0: {healthResult.flipsDown}
-              {#if healthResult.periodicity}
-                , dominant spacing every {healthResult.periodicity} bytes
-              {/if}
-            </div>
-            {#each healthResult.regions.slice(0, 6) as r}
-              <div class="opacity-80">
-                0x{r.start.toString(16).padStart(6, "0")}..0x{(r.start + r.len - 1).toString(16).padStart(6, "0")}: {r.unstable} unstable
+          <details>
+            <summary class="cursor-pointer opacity-70 hover:opacity-100 select-none">Details</summary>
+            {#if healthResult.unstableBytes > 0}
+              <div>
+                Unstable bytes: <span class="font-semibold">{healthResult.unstableBytes}</span>
+                — flips 0→1: {healthResult.flipsUp}, 1→0: {healthResult.flipsDown}
+                {#if healthResult.periodicity}
+                  , dominant spacing every {healthResult.periodicity} bytes
+                {/if}
               </div>
-            {/each}
-            {#if healthResult.regions.length > 6}
-              <div class="opacity-60">… and {healthResult.regions.length - 6} more regions</div>
+              {#each healthResult.regions.slice(0, 6) as r}
+                <div class="opacity-80">
+                  0x{r.start.toString(16).padStart(6, "0")}..0x{(r.start + r.len - 1).toString(16).padStart(6, "0")}: {r.unstable} unstable
+                </div>
+              {/each}
+              {#if healthResult.regions.length > 6}
+                <div class="opacity-60">… and {healthResult.regions.length - 6} more regions</div>
+              {/if}
             {/if}
-          {/if}
-          {#if healthResult.referenceMismatches !== null}
-            <div class={healthResult.referenceMismatches > 0 ? "text-amber-500" : "opacity-80"}>
-              Reference mismatches: {healthResult.referenceMismatches}
-            </div>
-          {/if}
-          {#each healthResult.passErrors as e}
-            <div class="text-red-500">{e}</div>
-          {/each}
-          {#each healthResult.chipIdErrors as e}
-            <div class="text-red-500">{e}</div>
-          {/each}
-          {#each healthResult.notes as n}
-            <div class="opacity-80">{n}</div>
-          {/each}
-          {#if healthResult.consensusB64}
-            <button
-              class={actionClass}
-              onclick={saveConsensus}
-            >
-              Save consensus dump (majority-vote reconstruction)
-            </button>
-          {/if}
+            {#if healthResult.referenceMismatches !== null}
+              <div class={healthResult.referenceMismatches > 0 ? "text-amber-500" : "opacity-80"}>
+                Reference mismatches: {healthResult.referenceMismatches}
+              </div>
+            {/if}
+            {#each healthResult.passErrors as e}
+              <div class="text-red-500">{e}</div>
+            {/each}
+            {#each healthResult.chipIdErrors as e}
+              <div class="text-red-500">{e}</div>
+            {/each}
+            {#each healthResult.notes as n}
+              <div class="opacity-80">{n}</div>
+            {/each}
+            {#if healthResult.consensusB64}
+              <button
+                class={actionClass}
+                onclick={saveConsensus}
+              >
+                Save consensus dump (majority-vote reconstruction)
+              </button>
+            {/if}
+          </details>
         </div>
       {/if}
       <button
@@ -535,16 +548,19 @@
             <button class="opacity-60 hover:opacity-100 px-1" onclick={() => (sramResult = null)} title="Dismiss result">Clear</button>
           </div>
           <div class="opacity-80">{sramResult.bytes} bytes per pattern</div>
-          {#each sramResult.results as r}
-            <div class="opacity-80">
-              {r.name} —
-              {#if r.mismatch}
-                <span class="text-red-500">FAIL at 0x{r.mismatch[0].toString(16).padStart(6, "0")}: expected 0x{r.mismatch[1].toString(16).padStart(2, "0")}, got 0x{r.mismatch[2].toString(16).padStart(2, "0")}</span>
-              {:else}
-                OK
-              {/if}
-            </div>
-          {/each}
+          <details>
+            <summary class="cursor-pointer opacity-70 hover:opacity-100 select-none">Per-pattern detail</summary>
+            {#each sramResult.results as r}
+              <div class="opacity-80">
+                {r.name} —
+                {#if r.mismatch}
+                  <span class="text-red-500">FAIL at 0x{r.mismatch[0].toString(16).padStart(6, "0")}: expected 0x{r.mismatch[1].toString(16).padStart(2, "0")}, got 0x{r.mismatch[2].toString(16).padStart(2, "0")}</span>
+                {:else}
+                  OK
+                {/if}
+              </div>
+            {/each}
+          </details>
         </div>
       {/if}
     </div>
