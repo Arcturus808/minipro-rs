@@ -670,6 +670,47 @@ loosen the thresholds without extending those tests.
   `padToSize()` set it. `saveBufferToFile()` clears it.
 - Undo/redo history is cleared by `clearHexEdits()` (called by Apply, Reset, and
   `loadFile`).
+- **Undo is transactioned** — the undo/redo stacks hold `EditEntry[][]`, one
+  array per user action. A single-byte edit is a one-element transaction;
+  `setHexEditsBatch()` (the insert-file splice) records its whole byte set as
+  one transaction, so Ctrl+Z reverts the entire splice atomically rather than
+  corrupting it byte-by-byte. Batch entries capture each byte's prior edit
+  state, so undo restores collided pre-existing edits faithfully.
+
+### Insert file at offset
+
+The "Insert file…" toolbar button opens `InsertFileDialog.svelte`, which
+splices a binary file (or a range of one) into the buffer **as pending
+edits** — no new write-path logic anywhere: the splice inherits the
+pending-edit highlight, transactioned undo, the pre-write apply step, and
+diff visibility for free. Composition is the design; do not add a parallel
+insert path that writes the buffer directly.
+
+- **Range arithmetic is pure** — `src/lib/hexSplice.ts` (`planSplice`,
+  `parseOffsetInput`, `isTextFirmwareFormat`) is store/Tauri-free and
+  vitest-covered (`hexSplice.test.ts`); the store-level batch semantics are
+  covered in `hexBatchEdits.test.ts`. Keep the math out of the component.
+- **Validation posture:** refuse rather than guess. Placement past the
+  buffer end is an error (the buffer is chip-shaped; oversized placement is
+  an addressing mistake, and the error text suggests an explicit length if
+  a partial tail is truly intended). A file range past the file end is an
+  error. Text firmware formats (hex/srec/mot/jed) are refused at browse
+  time — they carry their own addresses.
+- **Collision semantics:** splice bytes overwrite existing pending edits in
+  range (latest intent wins — same as re-editing a byte by hand), and the
+  undo transaction restores them. Bytes whose effective value already
+  matches are skipped to keep the edit map honest.
+- **Dialog conventions:** validates live on every keystroke with either a
+  concrete green summary (range, end address) or a red reason; Insert is
+  disabled unless the plan is valid. Enter confirms only from text inputs
+  (Enter on Browse must browse). The dialog resets fully on each open and
+  closes when a different buffer loads (buffer-identity effect keyed on
+  `path`, same as Trim/Pad). Fields parse per the go-to-offset convention:
+  `0x` hex, plain digits decimal.
+- File bytes are read once at browse time through `read_file_bytes` (binary
+  extensions pass through raw) and held in memory — sized for patch
+  workflows; a multi-hundred-KB splice is possible but the per-byte edit
+  map makes it heavy, which is acceptable since real patches are small.
 
 ### Clipboard
 

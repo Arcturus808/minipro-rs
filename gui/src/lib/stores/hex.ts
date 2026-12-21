@@ -136,8 +136,12 @@ interface EditEntry {
   newValue: number | null;  // null = edit cleared
 }
 
-let undoStack: EditEntry[] = [];
-let redoStack: EditEntry[] = [];
+// The undo/redo stacks hold *transactions* — a single byte edit is a
+// one-element transaction, a file splice is one transaction covering every
+// byte it touched, so one Ctrl+Z reverts the whole splice rather than
+// corrupting it byte-by-byte.
+let undoStack: EditEntry[][] = [];
+let redoStack: EditEntry[][] = [];
 
 /** Record a single-byte edit.  Pass `null` to clear an edit. */
 export function setHexEdit(offset: number, value: number | null) {
@@ -152,7 +156,7 @@ export function setHexEdit(offset: number, value: number | null) {
       }
       // Push to undo stack (only if the value actually changed)
       if (prevValue !== value) {
-        undoStack.push({ offset, prevValue, newValue: value });
+        undoStack.push([{ offset, prevValue, newValue: value }]);
         redoStack = []; // clear redo on new edit
       }
     }
@@ -160,37 +164,80 @@ export function setHexEdit(offset: number, value: number | null) {
   });
 }
 
-/** Undo the last edit. */
-export function undoHexEdit(): boolean {
-  const entry = undoStack.pop();
-  if (!entry) return false;
+/** Record a multi-byte edit as a single undo transaction — used by the
+ *  insert-file splice. Entries overwrite any existing pending edits in
+ *  their range (latest intent wins, exactly as re-editing a byte by hand
+ *  does); the transaction captures each byte's prior edit state so undo
+ *  restores the pre-splice map faithfully. Bytes whose effective value
+ *  already equals the spliced value are skipped — they carry no
+ *  information and would only inflate the edit map. `effectiveValue`
+ *  resolves a byte's pre-splice effective value (buffer byte plus any
+ *  existing edit); passing getHexByte is the natural choice.
+ *  Returns the number of bytes actually changed. */
+export function setHexEditsBatch(
+  entries: Iterable<[number, number]>,
+  effectiveValue: (offset: number) => number | null,
+): number {
+  // Materialize first — the iterator may be lazy and we must capture all
+  // prior state before mutating anything.
+  const list = Array.from(entries, ([offset, value]) => [offset, value & 0xFF] as [number, number]);
+  if (list.length === 0) return 0;
+  let changed = 0;
   hexEdits.update((map) => {
     const next = new Map(map);
-    if (entry.prevValue === null) {
-      next.delete(entry.offset);
-    } else {
-      next.set(entry.offset, entry.prevValue);
+    const transaction: EditEntry[] = [];
+    for (const [offset, value] of list) {
+      if (effectiveValue(offset) === value) continue;
+      const prevValue = next.has(offset) ? next.get(offset)! : null;
+      if (prevValue === value) continue;
+      next.set(offset, value);
+      transaction.push({ offset, prevValue, newValue: value });
+      changed++;
+    }
+    if (transaction.length > 0) {
+      undoStack.push(transaction);
+      redoStack = []; // clear redo on new edit
     }
     return next;
   });
-  redoStack.push(entry);
+  return changed;
+}
+
+/** Undo the last edit transaction. */
+export function undoHexEdit(): boolean {
+  const transaction = undoStack.pop();
+  if (!transaction) return false;
+  hexEdits.update((map) => {
+    const next = new Map(map);
+    for (const entry of transaction) {
+      if (entry.prevValue === null) {
+        next.delete(entry.offset);
+      } else {
+        next.set(entry.offset, entry.prevValue);
+      }
+    }
+    return next;
+  });
+  redoStack.push(transaction);
   return true;
 }
 
-/** Redo the last undone edit. */
+/** Redo the last undone edit transaction. */
 export function redoHexEdit(): boolean {
-  const entry = redoStack.pop();
-  if (!entry) return false;
+  const transaction = redoStack.pop();
+  if (!transaction) return false;
   hexEdits.update((map) => {
     const next = new Map(map);
-    if (entry.newValue === null) {
-      next.delete(entry.offset);
-    } else {
-      next.set(entry.offset, entry.newValue);
+    for (const entry of transaction) {
+      if (entry.newValue === null) {
+        next.delete(entry.offset);
+      } else {
+        next.set(entry.offset, entry.newValue);
+      }
     }
     return next;
   });
-  undoStack.push(entry);
+  undoStack.push(transaction);
   return true;
 }
 
