@@ -7,6 +7,7 @@
   import { get } from "svelte/store";
   import { invoke } from "@tauri-apps/api/core";
   import { logs } from "../stores/logs";
+  import InsertFileDialog from "./InsertFileDialog.svelte";
 
   const ROW_SIZE = 16;
   const BUFFER_ROWS = 5;
@@ -19,6 +20,9 @@
   let showTrimPad = $state(false);
   let padTargetSize = $state("");
   let eraseValue = $state(0xFF);
+
+  // Insert-file dialog state
+  let showInsertDialog = $state(false);
 
   // Hex editing state
   let editingOffset = $state<number | null>(null);
@@ -209,6 +213,7 @@
       showTrimPad = false;
       padTargetSize = "";
       eraseValue = 0xFF;
+      showInsertDialog = false;
     }
   });
 
@@ -472,7 +477,7 @@
     // ? or F1 — Toggle help overlay
     if ((e.key === "?" || e.key === "F1") && !e.ctrlKey && !e.altKey && !e.metaKey) {
       // Don't trigger when typing in a dialog input
-      if (showFindDialog || showGotoDialog || $pendingEditsPrompt) return;
+      if (showFindDialog || showGotoDialog || showInsertDialog || $pendingEditsPrompt) return;
       e.preventDefault();
       commitEdit();
       showHelpOverlay = !showHelpOverlay;
@@ -1288,6 +1293,14 @@
         >
           Trim/Pad
         </button>
+        <button
+          class="opacity-70 hover:opacity-100 transition-opacity px-3 py-1.5 rounded border border-transparent hover:border-surface-200-800"
+          style="font-size: 13px;"
+          onclick={() => showInsertDialog = true}
+          title="Splice a binary file into the buffer at a chosen offset, as pending edits"
+        >
+          Insert file…
+        </button>
       {/if}
       {#if showTrimPad && $hexMeta?.data}
         <div class="flex items-center gap-3 px-3 py-1.5 rounded border border-surface-200-800 bg-surface-100-900" style="font-size: 13px;">
@@ -1468,6 +1481,13 @@
     </div>
   {/if}
 
+  <InsertFileDialog
+    open={showInsertDialog}
+    bufferSize={$hexMeta?.data?.length ?? 0}
+    onclose={() => showInsertDialog = false}
+    oninserted={(chipAddr, _count) => scrollToOffset(chipAddr)}
+  />
+
   {#if showFindDialog}
     <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
     <div style="position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 10; background: rgba(0,0,0,0.3);"
@@ -1557,6 +1577,7 @@
           <li><b>Find</b> — search by hex bytes or ASCII text; matches highlighted blue</li>
           <li><b>Smart diff</b> — Compare button checks buffer against a reference file</li>
           <li><b>Trim/Pad</b> — resize the buffer by trimming trailing fill or padding to a target size</li>
+          <li><b>Insert file…</b> — splice a binary file into the buffer at a chosen offset, as pending edits (undoable in one Ctrl+Z)</li>
           <li><b>Entropy bar</b> — per-row data randomness indicator (toggle in Settings)</li>
           <li><b>Unsaved changes protection</b> — prompts before overwriting pending edits or unsaved buffer</li>
         </ul>
