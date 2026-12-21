@@ -107,7 +107,8 @@ pub use device::{
     ProgrammerStatus, Voltages,
 };
 pub use diff::{
-    format_diff_report, smart_diff, DiffEntry, DiffResult, DiffSummary, TailKind, TailRegion,
+    analyze_diff, format_diff_report, smart_diff, DiffEntry, DiffHint, DiffHintKind, DiffResult,
+    DiffSummary, TailKind, TailRegion,
 };
 pub use error::{MiniproError, Result};
 pub use handle::MiniproHandle;

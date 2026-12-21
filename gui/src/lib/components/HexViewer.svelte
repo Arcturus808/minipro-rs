@@ -44,7 +44,8 @@
     diff_count: number; diff_regions: number; size_a: number; size_b: number;
     padding_tail: number; anomalous_tail: number; is_equal: boolean;
   }
-  interface DiffResult { diffs: DiffEntry[]; tails: TailRegion[]; summary: DiffSummary; }
+  interface DiffHint { kind: "Shift" | "Lane" | "Blank"; message: string; shift: number | null; }
+  interface DiffResult { diffs: DiffEntry[]; tails: TailRegion[]; summary: DiffSummary; hints: DiffHint[]; }
 
   let diffResult = $state<DiffResult | null>(null);
   let diffRefPath = $state<string | null>(null);
@@ -1044,6 +1045,13 @@
         }
         logs.info(msg);
       }
+      for (const hint of result.hints) {
+        if (hint.kind === "Blank") {
+          logs.warn(`Compare hint: ${hint.message}`);
+        } else {
+          logs.info(`Compare hint: ${hint.message}`);
+        }
+      }
     } catch (e) {
       logs.error(`Compare failed: ${e}`);
       diffResult = null;
@@ -1410,6 +1418,22 @@
         {/each}
       </span>
     </div>
+  {/if}
+  {#if diffResult && diffResult.hints.length > 0}
+    {#each diffResult.hints as hint}
+      <div style="padding: 6px 12px; background: #fef3c7; border-bottom: 1px solid #f59e0b; font-size: 12px; color: #92400e; display: flex; align-items: center; gap: 8px;">
+        {#if hint.kind === "Blank"}
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+          </svg>
+        {:else}
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+        {/if}
+        <span><strong>Hint:</strong> {hint.message}</span>
+      </div>
+    {/each}
   {/if}
   {#if showGotoDialog}
     <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
