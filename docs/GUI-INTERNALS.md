@@ -1184,6 +1184,26 @@ so it refreshes before DOM re-render when `$selectedDevice` changes. Using
 before the effect ran. The effect also has an `else` branch to reset
 `configData` to `null` when the device has no MCU config.
 
+**Liveness tracking (`configIsLive`):** the pre-populated values are database
+`default_value`s, *not* chip state — and before this tracking existed they
+were visually indistinguishable from a live read, a read-modify-write
+bricking vector (trust the display, edit one bit, write — and every other
+fuse gets defaults, including the ISP-killing ones). `configIsLive` is the
+provenance flag: `false` whenever defaults populate (device selection, and
+`selectOp("config")` — note that entering the Config operation re-resets to
+defaults, so switching away and back costs the read state — pre-existing
+behavior, deliberately conservative: the flag never overstates liveness),
+`true` after a successful config read (merge or replace path) or write (the
+chip then provably holds the panel values). While `false`: an amber
+"database defaults" banner tops the panel, the hex inputs and bit decoder
+render at reduced opacity (still editable — ghosted-provisional, not
+disabled), and the write-confirmation dialog prepends a red warning that
+every fuse/lock will be overwritten with defaults. The confirmation already
+gates every config write, so intentional factory-default writes keep their
+existing single-click cost — the protection is informational, not a new
+speed bump. Do not bypass the flag for convenience features; if a future
+auto-read-on-entry is ever added, it must set the flag only on success.
+
 ### Fuse bit decoder
 
 The config panel shows a bit-level fuse decoder (`FuseBitDecoder.svelte`) when

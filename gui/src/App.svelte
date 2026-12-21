@@ -122,6 +122,9 @@
   let isVolatileSram = $derived($selectedDevice?.volatile_sram ?? false);
   let showBatchHelp = $state(false);
   let showFuseWriteConfirm = $state(false);
+  // True once the config panel reflects known chip state (successful read
+  // or write); false while it shows database defaults of unknown provenance.
+  let configIsLive = $state(false);
   let showLogicHelp = $state(false);
   let showSpiSrHelp = $state(false);
 
@@ -176,6 +179,9 @@
     } else {
       configData = null;
     }
+    // Freshly populated values are database defaults, not chip state —
+    // the unread indication and write-confirm warning key off this flag.
+    configIsLive = false;
     // SPI status register is per-chip, not per-device-selection — clear it.
     spiStatus = null;
   });
@@ -485,6 +491,8 @@
     showFuseWriteConfirm = false;
     try {
       await writeFuses(configData.cfg_fuses, configData.lock_bits, icspMode, pinCheck);
+      // The chip now holds what the panel shows — the values are known state.
+      configIsLive = true;
       logs.info("Config written to chip");
     } catch (e) {
       logs.error(`Config write failed: ${e}`);
@@ -607,6 +615,7 @@
             calibration: [],
             element_size: fuseElementSize($selectedDevice.config_name),
           };
+          configIsLive = false;
         }
         break;
       case "erase":
@@ -801,6 +810,7 @@
           } else {
             configData = read;
           }
+          configIsLive = true;
           const total = read.cfg_fuses.length + read.lock_bits.length;
           logs.info(`Config read — ${total} fuse/lock values, ${read.user_fuses.length} user bytes, ${read.calibration.length} calibration bytes`);
         } catch (e) {
@@ -1375,6 +1385,11 @@
                     </label>
                   </div>
                   <div class="col-span-2 space-y-3">
+                    {#if !configIsLive}
+                      <div class="bg-amber-500/10 border border-amber-500/20 rounded-md px-3 py-1.5">
+                        <p class="text-xs text-amber-700-200 font-medium">Database defaults shown — read the chip to see its actual configuration. These values may not reflect the chip's current state.</p>
+                      </div>
+                    {/if}
                     {#if $selectedDevice.invert_fuse_bits && configExpanded}
                       <div class="bg-primary-500/10 border border-primary-500/20 rounded-md px-3 py-2">
                         <p class="text-xs text-primary-700-200 font-medium">AVR fuse convention: bit = 0 means programmed (active), bit = 1 means unprogrammed</p>
@@ -1420,7 +1435,7 @@
                       </div>
                         <!-- Collapsed: inline editable hex summary -->
                         {#if !configExpanded}
-                          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 ml-2 flex-1">
+                          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 ml-2 flex-1" class:opacity-60={!configIsLive}>
                             {#each configData.cfg_fuses as field, i}
                               <div class="flex items-center gap-1">
                                 <span class="text-xs font-mono opacity-50">{$selectedDevice.config.fuses[i].display_name}:</span>
@@ -1459,7 +1474,7 @@
                         {/if}
                       <!-- Expanded: full bit-level decoder -->
                       {#if configExpanded}
-                        <div class="px-3 pb-3">
+                        <div class="px-3 pb-3" class:opacity-60={!configIsLive}>
                           {#key selectedDeviceKey}
                           <div class="flex flex-wrap gap-3 max-h-[50vh] overflow-y-auto">
                             {#if $fuseBitDefs}
@@ -2261,6 +2276,11 @@
         <div style="font-size: 15px; font-weight: 600; margin-bottom: 14px;">Write Config to Chip?</div>
         <div style="font-size: 12px; line-height: 1.5; margin-bottom: 14px;">
           This will write all fuse and lock bit values to the chip.
+          {#if !configIsLive}
+            <div style="color: #dc2626; margin-top: 8px; font-weight: 600;">
+              The chip has not been read — the panel shows database defaults, which may not match the chip's actual configuration. Writing will overwrite every fuse and lock value with these defaults.
+            </div>
+          {/if}
           {#if hasDangerousFuseChange()}
             <div style="color: #dc2626; margin-top: 8px; font-weight: 600;">
               Warning: One or more dangerous fuses (RSTDISBL, SPIEN, JTAGEN, DWEN) are present.
