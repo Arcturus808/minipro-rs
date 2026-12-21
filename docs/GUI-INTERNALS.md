@@ -621,6 +621,43 @@ Running a Find sets `lastNavMode = "find"`. Running a Compare sets
 results. Both sets of highlights can coexist visually (blue for find, red for
 diffs), but F3 only moves one cursor at a time.
 
+### Interpretive diff diagnostics (hints)
+
+`smart_diff` (in `crates/minipro-core/src/diff.rs`) does not stop at byte
+positions: `analyze_diff` runs over every completed comparison and attaches
+`hints: Vec<DiffHint>` to the `DiffResult` — structured `kind` + preformatted
+one-line `message`, so the CLI `--diff` report and the GUI banners share
+wording. Three detectors, deliberately conservative (fail-silent over
+cry-wolf, because a hint that false-positives trains users to ignore the
+honest ones):
+
+- **Shift** — reference content found in the buffer at a constant
+  displacement. Voting scheme: up to 12 eight-byte needles sampled evenly
+  from the reference's compared region; uniform/all-erase needles skipped
+  (no positional information); a needle votes only when it occurs *exactly
+  once* in the buffer (absent = corruption abstains, repetitive =
+  self-disqualified). Verdict needs ≥ 3 votes at one nonzero displacement,
+  a strict majority of voting needles, and strictly more votes than
+  displacement zero — so sparse corruption of a correctly-placed image,
+  whose needles vote zero, can never produce a verdict. Relevance-gated on
+  ≥ 16 diffs, which also keeps the common small-diff compare cheap.
+- **Lane** — ≥ 8 diffs with ≥ 95% confinement to one address parity.
+  Random corruption lands ~50/50 and stays silent.
+- **Blank** — the whole buffer is uniform erase-value while the reference
+  carries non-erase content in the compared region. A fact, not a
+  heuristic; gated off when the comparison is equal (two blank images are
+  not a puzzle).
+
+Analysis lives in core rather than the frontend because both full buffers
+exist together only inside `do_smart_diff` — the reference file never
+crosses to TypeScript. GUI rendering: one amber banner per hint below the
+compare status (same styling as the anomalous-tail warning; info icon for
+Shift/Lane, warning triangle for Blank), plus a `Compare hint:` line in the
+terminal log (warn-level for Blank). Negative controls are unit-tested in
+`diff.rs` — random corruption, in-place sparse corruption, repetitive
+data, mixed lanes, and sub-threshold counts must all stay silent; do not
+loosen the thresholds without extending those tests.
+
 ### Pending edits and dirty flag
 
 - **`hexEdits`** — sparse map of pending byte edits (not yet applied to buffer)
