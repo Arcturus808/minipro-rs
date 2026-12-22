@@ -85,12 +85,12 @@
     if (!fileBytes) return { state: "no-file" as const };
     const chipAddr = parseOffsetInput(chipAddrInput);
     if (chipAddr === null) {
-      return { state: "invalid" as const, error: chipAddrInput.trim() === "" ? null : "Buffer address must be hex (0x2000) or decimal (8192)." };
+      return { state: "invalid" as const, error: chipAddrInput.trim() === "" ? null : "Buffer address must be hexadecimal." };
     }
     const fileStart = fileStartInput.trim() === "" ? undefined : parseOffsetInput(fileStartInput) ?? -1;
     const length = lengthInput.trim() === "" ? undefined : parseOffsetInput(lengthInput) ?? -1;
-    if (fileStart === -1) return { state: "invalid" as const, error: "Start-in-file must be hex or decimal." };
-    if (length === -1) return { state: "invalid" as const, error: "Length must be hex or decimal." };
+    if (fileStart === -1) return { state: "invalid" as const, error: "Start-in-file must be hexadecimal." };
+    if (length === -1) return { state: "invalid" as const, error: "Length must be hexadecimal." };
     const result = planSplice({ fileSize: fileBytes.length, bufferSize, chipAddr, fileStart, length });
     if (!result.ok) return { state: "invalid" as const, error: result.error };
     return { state: "valid" as const, plan: result.plan };
@@ -148,7 +148,7 @@
     >
       <div style="font-size: 14px; font-weight: 600; margin-bottom: 4px;">Insert File at Offset</div>
       <div style="font-size: 12px; opacity: 0.6; margin-bottom: 12px;">
-        Splices a binary file into the buffer as pending edits — review them in the viewer, then Apply or write.
+        Splices a binary file into the buffer as pending edits — review them in the viewer, then Apply or write. All numbers are hexadecimal.
       </div>
 
       <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
@@ -177,7 +177,7 @@
             bind:this={addrInputRef}
             bind:value={chipAddrInput}
             type="text"
-            placeholder="0x2000"
+            placeholder="2000"
             disabled={!fileBytes}
             style="width: 100%; padding: 5px 7px; border: 1px solid #ccc; border-radius: 4px; font-family: 'Hack', 'Consolas', 'Courier New', monospace; font-size: 13px; outline: none; background: transparent; color: inherit; box-sizing: border-box;"
           />
@@ -187,7 +187,7 @@
           <input
             bind:value={fileStartInput}
             type="text"
-            placeholder="0x0"
+            placeholder="0"
             disabled={!fileBytes}
             style="width: 100%; padding: 5px 7px; border: 1px solid #ccc; border-radius: 4px; font-family: 'Hack', 'Consolas', 'Courier New', monospace; font-size: 13px; outline: none; background: transparent; color: inherit; box-sizing: border-box;"
           />

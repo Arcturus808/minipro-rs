@@ -7,6 +7,7 @@
   import { get } from "svelte/store";
   import { invoke } from "@tauri-apps/api/core";
   import { logs } from "../stores/logs";
+  import { parseOffsetInput } from "../hexSplice";
   import InsertFileDialog from "./InsertFileDialog.svelte";
 
   const ROW_SIZE = 16;
@@ -217,16 +218,6 @@
     }
   });
 
-  function parseOffset(input: string): number | null {
-    const trimmed = input.trim();
-    if (trimmed.startsWith("0x") || trimmed.startsWith("0X")) {
-      const v = parseInt(trimmed.slice(2), 16);
-      return isNaN(v) ? null : v;
-    }
-    const v = parseInt(trimmed, 10);
-    return isNaN(v) ? null : v;
-  }
-
   function openGotoDialog() {
     if (!($hexMeta?.data) || $hexMeta.data.length === 0) return;
     // Commit any pending hex edit before opening the dialog.
@@ -248,7 +239,7 @@
   }
 
   function confirmGoto() {
-    const offset = parseOffset(gotoValue);
+    const offset = parseOffsetInput(gotoValue);
     if (offset === null) return;
     const dataLen = $hexMeta?.data?.length ?? 0;
     if (dataLen === 0) return;
@@ -1342,7 +1333,7 @@
               id="pad-btn"
               class="btn preset-tonal px-2 py-1 text-xs"
               onclick={() => {
-                const ts = parseInt(padTargetSize, padTargetSize.startsWith("0x") ? 16 : 10);
+                const ts = parseOffsetInput(padTargetSize) ?? NaN;
                 if (isNaN(ts) || ts <= 0) {
                   logs.error("Invalid pad target size");
                   return;
@@ -1457,7 +1448,7 @@
     >
       <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 16px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 280px;">
         <div style="font-size: 14px; font-weight: 600; margin-bottom: 8px;">Go to Offset</div>
-        <div style="font-size: 12px; opacity: 0.6; margin-bottom: 12px;">Enter offset in hex (0x1234) or decimal (1234)</div>
+        <div style="font-size: 12px; opacity: 0.6; margin-bottom: 12px;">Enter offset in hex</div>
         <input
           bind:this={gotoInputRef}
           bind:value={gotoValue}

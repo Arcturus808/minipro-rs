@@ -23,22 +23,25 @@ export function isTextFirmwareFormat(path: string): boolean {
   return TEXT_FORMAT_EXTENSIONS.includes(ext);
 }
 
-/** Parse an address/count input field: `0x`-prefixed hex or plain decimal,
- *  matching the hex viewer's go-to-offset convention. Returns null for
- *  empty, malformed, negative, or non-finite input. */
+/** Parse a numeric input field as hexadecimal — the hex viewer's native
+ *  numeric language. Bare digits and a–f letters parse as hex (`2000` means
+ *  0x2000); a `0x` prefix is accepted but not required. Returns null for
+ *  empty, malformed, or non-finite input.
+ *
+ *  This is deliberately hex-default across the whole hex viewer (insert
+ *  dialog, go-to-offset, trim/pad): users copy offsets out of the viewer
+ *  and datasheets in hex, so decimal-default parsing was a silent
+ *  wrong-address hazard. Validating dialogs must echo the canonical hex
+ *  interpretation before committing, so a rare decimal-thinker's typo is
+ *  visible pre-commit. */
 export function parseOffsetInput(input: string): number | null {
   const trimmed = input.trim();
   if (trimmed.length === 0) return null;
-  let value: number;
-  if (trimmed.startsWith("0x") || trimmed.startsWith("0X")) {
-    if (trimmed.length === 2) return null;
-    value = parseInt(trimmed.slice(2), 16);
-  } else {
-    // Plain digits parse as decimal per the go-to-offset convention.
-    if (!/^\d+$/.test(trimmed)) return null;
-    value = parseInt(trimmed, 10);
-  }
-  if (!Number.isFinite(value) || value < 0) return null;
+  const hexPart =
+    trimmed.startsWith("0x") || trimmed.startsWith("0X") ? trimmed.slice(2) : trimmed;
+  if (hexPart.length === 0 || !/^[0-9a-fA-F]+$/.test(hexPart)) return null;
+  const value = parseInt(hexPart, 16);
+  if (!Number.isFinite(value)) return null;
   return value;
 }
 
