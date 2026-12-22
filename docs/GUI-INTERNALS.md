@@ -599,6 +599,18 @@ Use `ch` (character-width) units for columns so spacing scales with font size:
 | Ctrl+Home | Jump to first byte |
 | Ctrl+End | Jump to last byte |
 | Ctrl+G | Go to offset (opens goto dialog) |
+
+**Numeric inputs are hexadecimal everywhere in the hex viewer** — the
+go-to-offset dialog, Trim/Pad size, and all Insert-file fields parse bare
+digits as hex (`2000` means 0x2000); a `0x` prefix is accepted but not
+required, and there is no decimal mode. The one shared parser is
+`parseOffsetInput` in `src/lib/hexSplice.ts` — import it rather than
+re-rolling `parseInt` call sites. Rationale: the viewer's offsets, bytes,
+and diff positions are all hex, so users copy hex into these fields;
+decimal-default parsing turned the common paste into a silent wrong
+address. Validating surfaces echo the canonical hex interpretation before
+committing (the insert dialog's live summary, the pad action's log line),
+so a rare decimal-thinker's mistake is visible pre-commit.
 | Tab | Switch between hex and ASCII panes on the same byte |
 | Ctrl+F | Open find dialog (hex or ASCII search) |
 | Ctrl+Scroll | Increase/decrease font size (10-16px, 1px per notch) |
@@ -705,8 +717,7 @@ insert path that writes the buffer directly.
   disabled unless the plan is valid. Enter confirms only from text inputs
   (Enter on Browse must browse). The dialog resets fully on each open and
   closes when a different buffer loads (buffer-identity effect keyed on
-  `path`, same as Trim/Pad). Fields parse per the go-to-offset convention:
-  `0x` hex, plain digits decimal.
+  `path`, same as Trim/Pad).
 - File bytes are read once at browse time through `read_file_bytes` (binary
   extensions pass through raw) and held in memory — sized for patch
   workflows; a multi-hundred-KB splice is possible but the per-byte edit

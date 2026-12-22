@@ -19,25 +19,31 @@ describe("isTextFirmwareFormat", () => {
 });
 
 describe("parseOffsetInput", () => {
-  it("parses hex with 0x prefix", () => {
+  it("parses bare digits as hex — the hex viewer's native language", () => {
+    // The whole point of hex-default: 2000 means 0x2000, not decimal.
+    expect(parseOffsetInput("2000")).toBe(0x2000);
+    expect(parseOffsetInput("8192")).toBe(0x8192);
+    expect(parseOffsetInput("0")).toBe(0);
+    expect(parseOffsetInput("ff")).toBe(255);
+  });
+
+  it("parses hex letters with or without 0x prefix", () => {
+    expect(parseOffsetInput("deadbeef")).toBe(0xDEADBEEF);
     expect(parseOffsetInput("0x2000")).toBe(0x2000);
     expect(parseOffsetInput("0XFF")).toBe(255);
     expect(parseOffsetInput("0x1a")).toBe(26);
+    expect(parseOffsetInput("C0FFEE")).toBe(0xC0FFEE);
   });
 
-  it("parses plain digits as decimal", () => {
-    expect(parseOffsetInput("8192")).toBe(8192);
-    expect(parseOffsetInput("0")).toBe(0);
-  });
-
-  it("rejects empty, malformed, and negative input", () => {
+  it("rejects empty and malformed input", () => {
     expect(parseOffsetInput("")).toBeNull();
     expect(parseOffsetInput("   ")).toBeNull();
     expect(parseOffsetInput("0x")).toBeNull();
     expect(parseOffsetInput("xyz")).toBeNull();
     expect(parseOffsetInput("-5")).toBeNull();
-    expect(parseOffsetInput("12abc")).toBeNull();
     expect(parseOffsetInput("0xZZ")).toBeNull();
+    expect(parseOffsetInput("12g")).toBeNull();
+    expect(parseOffsetInput("1.5")).toBeNull();
   });
 });
 
