@@ -497,7 +497,9 @@
     }
 
     // Ctrl+Z — Undo last edit
-    if (e.key === "z" && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+    // NB: e.key is case-sensitive to Shift/CapsLock ("Z" vs "z") — compare
+    // normalized, or Ctrl+Shift+Z silently never fires.
+    if (e.key.toLowerCase() === "z" && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
       if (isInputFocused && target?.className !== "hex-edit-input") return;
       e.preventDefault();
       if (undoHexEdit()) {
@@ -507,7 +509,7 @@
     }
 
     // Ctrl+Shift+Z — Redo (also support Ctrl+Y)
-    if (((e.key === "z" && e.shiftKey) || e.key === "y") && e.ctrlKey && !e.altKey && !e.metaKey) {
+    if (((e.key.toLowerCase() === "z" && e.shiftKey) || e.key.toLowerCase() === "y") && e.ctrlKey && !e.altKey && !e.metaKey) {
       if (isInputFocused && target?.className !== "hex-edit-input") return;
       e.preventDefault();
       if (redoHexEdit()) {

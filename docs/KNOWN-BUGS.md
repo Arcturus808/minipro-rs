@@ -1095,3 +1095,16 @@ device — `begin_transaction` fails cleanly with a "not implemented on
 this model" error. The `vcc`/`vpp_voltage_table` custom-protocol
 branches (T48 bit-bang tables, `None` for T56/T76) are correct as-is —
 they describe the tables that apply on each model.
+
+## KeyboardEvent.key is case-sensitive to Shift and CapsLock (fixed)
+
+The hex viewer's redo hotkey never fired: the handler compared
+`e.key === "z"` while Ctrl+Shift+Z produces `"Z"` — `key` reflects the
+*shifted character* for letters, so any Shift+letter shortcut compared
+against a lowercase literal is dead code, and even plain Ctrl+letter
+combos break when CapsLock is engaged. Ctrl+Y masked the bug because the
+unshifted letter matched. **Fix:** normalize with `e.key.toLowerCase()`
+at every letter-hotkey comparison (the logic vector editor already did
+this; the hex viewer now does too). Any future hotkey involving letters —
+especially shifted ones — must normalize case or it will silently never
+fire.
