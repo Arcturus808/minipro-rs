@@ -36,6 +36,7 @@
   import { moveIndex, boundaryIndex } from "../deviceNav";
   import { pickOpenFile, pickSaveFile } from "../file-dialog";
   import { settings, setSetting } from "../stores/settings";
+  import { backdropDismiss } from "../backdropDismiss";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import LogicVectorEditor from "./LogicVectorEditor.svelte";
 
@@ -116,6 +117,8 @@
   let status = $state("");
   let showAdvanced = $state(false);
   let showHelp = $state(false);
+  const editorBackdrop = backdropDismiss(() => void requestClose());
+  const editorHelpBackdrop = backdropDismiss(() => (showHelp = false));
   let readingChipId = $state(false);
   let donorRequestSeq = 0;
   let exportSelection = $state<Set<string>>(new Set());
@@ -987,7 +990,7 @@
   });
 </script>
 
-<div class="custom-modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) void requestClose(); }}>
+<div class="custom-modal-backdrop" role="presentation" onmousedown={editorBackdrop.onmousedown} onmouseup={editorBackdrop.onmouseup}>
   <div class="custom-modal" bind:this={modalEl} style={customModalStyle} role="dialog" aria-modal="true" aria-label="Custom device entry editor">
     <div class="flex items-center justify-between px-4 py-3 border-b border-surface-200-800">
       <div>
@@ -1341,7 +1344,7 @@
     </button>
 
     {#if showHelp}
-      <div class="help-backdrop" onclick={(e) => { if (e.target === e.currentTarget) showHelp = false; }} role="presentation">
+      <div class="help-backdrop" onmousedown={editorHelpBackdrop.onmousedown} onmouseup={editorHelpBackdrop.onmouseup} role="presentation">
         <div class="help-modal">
           <div class="flex justify-between items-center mb-3">
             <h3 class="font-semibold">About custom device entries</h3>

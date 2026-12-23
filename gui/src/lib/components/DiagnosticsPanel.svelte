@@ -7,6 +7,7 @@
   import { isRunning, currentOperation, progress } from "../stores/operations";
   import { settings } from "../stores/settings";
   import { pickOpenFile, pickSaveFile, confirmDialog } from "../file-dialog";
+  import { backdropDismiss } from "../backdropDismiss";
   import { PIN_TEST_SUPPORTED, t76PinTestOk, hasPinMap } from "../pinTest";
 
   const HARDWARE_CHECK_SUPPORTED = new Set([
@@ -140,6 +141,7 @@
   // show them explicitly instead of silently taking the newest (for
   // TL866A/CS the newest is the clone-bricking one). `null` = hidden.
   let fwChooserFiles = $state<DownloadedFw[] | null>(null);
+  const fwChooserBackdrop = backdropDismiss(() => (fwChooserFiles = null));
   let fwChooserPath = $state("");
 
   // Per-version descriptors for the chooser — only versions with a
@@ -570,7 +572,8 @@
 {#if fwChooserFiles}
   <div
     class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center"
-    onclick={(e) => { if (e.target === e.currentTarget) fwChooserFiles = null; }}
+    onmousedown={fwChooserBackdrop.onmousedown}
+    onmouseup={fwChooserBackdrop.onmouseup}
     onkeydown={(e) => { if (e.key === 'Escape') fwChooserFiles = null; }}
     role="dialog"
     aria-modal="true"

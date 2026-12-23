@@ -10,6 +10,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { pickOpenFile, pickSaveFile } from "./lib/file-dialog";
   import { PIN_TEST_SUPPORTED, pinCheckModelOk, t76PinTestOk, hasPinMap } from "./lib/pinTest";
+  import { backdropDismiss } from "./lib/backdropDismiss";
   import {
     initProgressListener,
     initLogListener,
@@ -102,6 +103,11 @@
   // Unique key for the selected device — used to force {#each} block re-creation when switching devices
   let selectedDeviceKey = $derived($selectedDevice?.name ?? "none");
   let showConfigHelp = $state(false);
+  const configHelpBackdrop = backdropDismiss(() => (showConfigHelp = false));
+  const spiSrHelpBackdrop = backdropDismiss(() => (showSpiSrHelp = false));
+  const batchHelpBackdrop = backdropDismiss(() => (showBatchHelp = false));
+  const logicHelpBackdrop = backdropDismiss(() => (showLogicHelp = false));
+  const fuseWriteConfirmBackdrop = backdropDismiss(() => (showFuseWriteConfirm = false));
   let configExpanded = $state(false);
   // SPI status register (25-series NOR): null = not read yet this session.
   let spiStatus = $state<number | null>(null);
@@ -2029,7 +2035,8 @@
     <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
     <div
       style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 50; background: rgba(0,0,0,0.4);"
-      onclick={(e) => { if (e.target === e.currentTarget) showConfigHelp = false; }}
+      onmousedown={configHelpBackdrop.onmousedown}
+      onmouseup={configHelpBackdrop.onmouseup}
     >
       <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 380px; max-width: 480px; max-height: 80vh; overflow-y: auto;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
@@ -2088,7 +2095,8 @@
     <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
     <div
       style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 50; background: rgba(0,0,0,0.4);"
-      onclick={(e) => { if (e.target === e.currentTarget) showSpiSrHelp = false; }}
+      onmousedown={spiSrHelpBackdrop.onmousedown}
+      onmouseup={spiSrHelpBackdrop.onmouseup}
     >
       <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 380px; max-width: 480px; max-height: 80vh; overflow-y: auto;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
@@ -2133,7 +2141,8 @@
     <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
     <div
       style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 50; background: rgba(0,0,0,0.4);"
-      onclick={(e) => { if (e.target === e.currentTarget) showBatchHelp = false; }}
+      onmousedown={batchHelpBackdrop.onmousedown}
+      onmouseup={batchHelpBackdrop.onmouseup}
     >
       <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 380px; max-width: 500px; max-height: 80vh; overflow-y: auto;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
@@ -2193,7 +2202,8 @@
     <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
     <div
       style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 50; background: rgba(0,0,0,0.4);"
-      onclick={(e) => { if (e.target === e.currentTarget) showLogicHelp = false; }}
+      onmousedown={logicHelpBackdrop.onmousedown}
+      onmouseup={logicHelpBackdrop.onmouseup}
     >
       <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 360px; max-width: 460px; max-height: 80vh; overflow-y: auto;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
@@ -2270,7 +2280,8 @@
     <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
     <div
       style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 50; background: rgba(0,0,0,0.4);"
-      onclick={(e) => { if (e.target === e.currentTarget) showFuseWriteConfirm = false; }}
+      onmousedown={fuseWriteConfirmBackdrop.onmousedown}
+      onmouseup={fuseWriteConfirmBackdrop.onmouseup}
     >
       <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 360px; max-width: 440px;">
         <div style="font-size: 15px; font-weight: 600; margin-bottom: 14px;">Write Config to Chip?</div>

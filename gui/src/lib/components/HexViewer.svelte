@@ -8,7 +8,13 @@
   import { invoke } from "@tauri-apps/api/core";
   import { logs } from "../stores/logs";
   import { parseOffsetInput } from "../hexSplice";
+  import { backdropDismiss } from "../backdropDismiss";
   import InsertFileDialog from "./InsertFileDialog.svelte";
+
+  const gotoBackdrop = backdropDismiss(() => closeGotoDialog());
+  const findBackdrop = backdropDismiss(() => closeFindDialog());
+  const helpBackdrop = backdropDismiss(() => (showHelpOverlay = false));
+  const editsPromptBackdrop = backdropDismiss(() => resolvePendingEditsPrompt(false));
 
   const ROW_SIZE = 16;
   const BUFFER_ROWS = 5;
@@ -1444,7 +1450,8 @@
   {#if showGotoDialog}
     <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
     <div style="position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 10; background: rgba(0,0,0,0.3);"
-      onclick={(e) => { if (e.target === e.currentTarget) closeGotoDialog(); }}
+      onmousedown={gotoBackdrop.onmousedown}
+      onmouseup={gotoBackdrop.onmouseup}
     >
       <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 16px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 280px;">
         <div style="font-size: 14px; font-weight: 600; margin-bottom: 8px;">Go to Offset</div>
@@ -1484,7 +1491,8 @@
   {#if showFindDialog}
     <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
     <div style="position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 10; background: rgba(0,0,0,0.3);"
-      onclick={(e) => { if (e.target === e.currentTarget) closeFindDialog(); }}
+      onmousedown={findBackdrop.onmousedown}
+      onmouseup={findBackdrop.onmouseup}
     >
       <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 16px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 340px;">
         <div style="font-size: 14px; font-weight: 600; margin-bottom: 8px;">Find</div>
@@ -1531,7 +1539,8 @@
   {#if showHelpOverlay}
     <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
     <div style="position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 15; background: rgba(0,0,0,0.4);"
-      onclick={(e) => { if (e.target === e.currentTarget) showHelpOverlay = false; }}
+      onmousedown={helpBackdrop.onmousedown}
+      onmouseup={helpBackdrop.onmouseup}
     >
       <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 380px; max-width: 460px; max-height: 80vh; overflow-y: auto;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
@@ -1585,7 +1594,8 @@
   {#if $pendingEditsPrompt}
     <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
     <div style="position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 20; background: rgba(0,0,0,0.4);"
-      onclick={(e) => { if (e.target === e.currentTarget) resolvePendingEditsPrompt(false); }}
+      onmousedown={editsPromptBackdrop.onmousedown}
+      onmouseup={editsPromptBackdrop.onmouseup}
     >
       <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 16px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 320px; max-width: 400px;">
         <div style="font-size: 14px; font-weight: 600; margin-bottom: 8px;">Discard changes?</div>
