@@ -12,6 +12,7 @@
   import { logs } from "../stores/logs";
   import { base64ToUint8Array, getHexByte, setHexEditsBatch } from "../stores/hex";
   import { isTextFirmwareFormat, parseOffsetInput, planSplice } from "../hexSplice";
+  import { backdropDismiss } from "../backdropDismiss";
 
   let {
     open,
@@ -24,6 +25,8 @@
     onclose: () => void;
     oninserted: (chipAddr: number, count: number) => void;
   } = $props();
+
+  const backdrop = backdropDismiss(() => onclose());
 
   let filePath = $state<string | null>(null);
   let fileBytes = $state<Uint8Array | null>(null);
@@ -140,7 +143,8 @@
   <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
   <div
     style="position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 10; background: rgba(0,0,0,0.3);"
-    onclick={(e) => { if (e.target === e.currentTarget) onclose(); }}
+    onmousedown={backdrop.onmousedown}
+    onmouseup={backdrop.onmouseup}
   >
     <div
       style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 16px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 460px; max-width: 560px;"

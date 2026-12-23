@@ -1108,3 +1108,25 @@ at every letter-hotkey comparison (the logic vector editor already did
 this; the hex viewer now does too). Any future hotkey involving letters —
 especially shifted ones — must normalize case or it will silently never
 fire.
+
+## Backdrop click targets the nearest common ancestor of press and release (fixed)
+
+Every hand-rolled modal backdrop in the GUI used the naive light-dismiss
+guard — `onclick` with `e.target === e.currentTarget` — which has a hole in
+the UI Events spec: a click's target is the *nearest common inclusive
+ancestor* of the mousedown and mouseup targets. A press starting inside the
+modal whose release lands on the backdrop therefore targets the backdrop
+itself and passes the naive check: drag-selecting text in an input field
+and letting the cursor stray outside the modal before releasing closed the
+dialog out from under the user, discarding in-progress input (reported in
+the Insert-file dialog, where drag-selecting hex text is constant).
+
+**Fix:** `gui/src/lib/backdropDismiss.ts` — light-dismiss must require the
+press to have STARTED on the backdrop as well as ended there. Track press
+origin on the bubbling `mousedown` and dismiss on `mouseup` (which, unlike
+click, targets the exact release element — so press-on-backdrop /
+release-inside-modal correctly stays inert too). All thirteen hand-rolled
+backdrops route through the shared helper. Never reintroduce a bare
+`onclick` + `target === currentTarget` backdrop dismissal — it is not
+equivalent, and the failure mode eats user input. Skeleton/Zag alert
+dialogs (ConfirmDialog) manage their own dismissal and are unaffected.

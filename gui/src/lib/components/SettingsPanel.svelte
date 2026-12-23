@@ -5,6 +5,7 @@
   import { LogicalSize } from "@tauri-apps/api/dpi";
   import { invoke } from "@tauri-apps/api/core";
   import { pickDirectory } from "../file-dialog";
+  import { backdropDismiss } from "../backdropDismiss";
   import { getDbStatus, setCustomDbDir, reloadDatabase, setSimulatedProgrammer, refreshProgrammer, type DbDirStatus } from "../stores/device";
   import { progress } from "../stores/operations";
 
@@ -132,9 +133,7 @@
     }
   }
 
-  function handleBackdrop(event: MouseEvent) {
-    if (event.target === event.currentTarget) close();
-  }
+  const backdrop = backdropDismiss(() => close());
 </script>
 
 <button class="btn preset-tonal p-2 flex items-center justify-center" onclick={toggle} title="Settings">
@@ -147,7 +146,8 @@
 {#if show}
   <div
     class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center"
-    onclick={handleBackdrop}
+    onmousedown={backdrop.onmousedown}
+    onmouseup={backdrop.onmouseup}
     onkeydown={(e) => { if (e.key === 'Escape') close(); }}
     role="dialog"
     aria-modal="true"

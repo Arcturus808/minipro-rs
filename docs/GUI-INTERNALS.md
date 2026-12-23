@@ -98,6 +98,14 @@ operations row during the preset migration and was caught in release-prep
 screenshot review). The same applies to any colored tonal/filled variant
 combined with its neutral counterpart.
 
+Modal backdrops use `backdropDismiss` (`src/lib/backdropDismiss.ts`) for
+light-dismiss — never a bare `onclick` with `target === currentTarget`,
+which closes the dialog when a drag starts inside the modal and ends on
+the backdrop (click targets the press/release common ancestor). One
+instance per modal at component init; bind its `onmousedown`/`onmouseup`
+on the backdrop element. Gesture semantics are vitest-pinned in
+`backdropDismiss.test.ts`; see KNOWN-BUGS.md for the full trap writeup.
+
 Skeleton Svelte component implementations (for example `Segment`) keep utility
 classes inside `node_modules`, which Tailwind v4 does not scan by default.
 `app.css` therefore contains an intentional
