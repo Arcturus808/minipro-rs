@@ -375,7 +375,15 @@
     initProgressListener();
     initLogListener();
     initPinTestListener();
-    initSettings().then(() => {
+    // Settings hydration gates the first programmer refresh: the serial
+    // mask is passed per-invocation, read from the settings store at call
+    // time. A refresh racing ahead of hydration reads the DEFAULTS
+    // (masking off) and caches the real serial in the programmer store for
+    // the rest of the session — probabilistically, depending on disk
+    // timing. `.catch` first so a settings-file failure resolves the gate
+    // anyway — connectivity must never depend on hydration succeeding.
+    const settingsReady = initSettings().catch(() => {});
+    settingsReady.then(() => {
       const s = $settings;
       skipErase = s.skipErase;
       skipVerify = s.skipVerify;
@@ -403,8 +411,10 @@
         }
       });
 
-      refreshProgrammer().catch(() => {
-        logs.warn("No programmer detected on startup");
+      settingsReady.then(() => {
+        refreshProgrammer().catch(() => {
+          logs.warn("No programmer detected on startup");
+        });
       });
     }, 100);
 

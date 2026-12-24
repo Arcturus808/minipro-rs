@@ -1130,3 +1130,24 @@ backdrops route through the shared helper. Never reintroduce a bare
 `onclick` + `target === currentTarget` backdrop dismissal — it is not
 equivalent, and the failure mode eats user input. Skeleton/Zag alert
 dialogs (ConfirmDialog) manage their own dismissal and are unaffected.
+
+## Settings-dependent invoke parameters race settings hydration at startup (fixed)
+
+The serial-mask feature worked in-session but probabilistically reverted
+on relaunch: sometimes the diagnostics panel showed the real serial after
+startup despite masking being enabled. Root cause: the mask is passed
+per-invocation (`serialMask` argument to `get_programmer_info`), read
+from the settings store at call time — but the startup `refreshProgrammer`
+fired on a fixed 100 ms timer while `initSettings()` hydrated the store
+asynchronously from disk. When the refresh won the race it read the
+DEFAULTS (masking off) and cached the real serial in the programmer store
+for the whole session; nothing re-fetches on hydration completion. Whether
+masking survived a relaunch was a coin flip on disk timing.
+
+**Fix:** the startup refresh now sequences behind the hydration promise
+(`.catch`'d so a settings-file failure can't sever connectivity — the
+gate always resolves). The trap class: **any invoke parameter read from
+the settings store is only correct after hydration completes** — startup
+code paths that pass settings-derived values must sequence behind
+`initSettings()`, not beside it on a timer. Fixed timers never order
+against async I/O; they only appear to in testing on fast disks.
