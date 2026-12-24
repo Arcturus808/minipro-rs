@@ -475,6 +475,7 @@
   let isLogicDevice = $derived($selectedDevice?.chip_type === "Logic");
   // Non-Logic devices can't use logic test — disable that tab
   let isNonLogicDevice = $derived($selectedDevice !== null && $selectedDevice.chip_type !== "Logic");
+  let isEraseUnsupported = $derived($selectedDevice !== null && !$selectedDevice.can_erase);
   // Lever position: TL866A/CS/II+ have lever at top (pin 1 end);
   // T48/T56/T76 have lever at bottom (opposite pin 1).
   let leverAtTop = $derived(
@@ -1514,6 +1515,11 @@
             </div>
             {/if}
             <div class="space-y-2 mb-3">
+              {#if $activeOperation === "erase" && isEraseUnsupported}
+                <div class="bg-amber-500/10 border border-amber-500/20 rounded-md px-3 py-1.5">
+                  <p class="text-xs text-amber-700-200 font-medium">This device does not support electrical erase. UV EPROMs must be erased with UV light.</p>
+                </div>
+              {/if}
               {#if $selectedDevice && !$selectedDevice.has_chip_id && ($activeOperation === "read" || $activeOperation === "write" || $activeOperation === "verify")}
                 <div class="bg-amber-500/10 border border-amber-500/20 rounded-md px-3 py-1.5">
                   <p class="text-xs text-amber-700-200 font-medium">Warning: This device does not support chip ID verification. Ensure the correct chip is inserted.</p>
@@ -1929,7 +1935,7 @@
                 <button
                   class="btn preset-filled-primary-500 px-8 py-2.5 text-base font-semibold disabled:opacity-40"
                   onclick={onStart}
-                  disabled={$isRunning || !$selectedDevice}
+                  disabled={$isRunning || !$selectedDevice || ($activeOperation === "erase" && !$selectedDevice.can_erase)}
                 >
                   <span>{startButtonLabel}</span>
                   <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">

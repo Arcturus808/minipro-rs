@@ -2746,6 +2746,13 @@ pub async fn do_erase(
         let device = state_task.get_device()?;
 
         let result = (|| {
+            if !device.flags.can_erase {
+                return Err(format!(
+                    "{} does not support electrical erase (UV EPROMs require UV light)",
+                    device.name
+                ));
+            }
+
             set_icsp_from_mode(&mut handle, &icspMode, &device);
             handle
                 .begin_transaction(device)
