@@ -1232,6 +1232,13 @@ impl App {
             );
             return;
         }
+        if matches!(op, OpKind::Erase) && !dev.flags.can_erase {
+            self.push_log(
+                log::Level::Warn,
+                "this device does not support electrical erase (UV EPROMs require UV light)",
+            );
+            return;
+        }
         match op {
             // Reads land in the hex-buffer view — no file prompt.
             // `s` inside the view saves to a path.
@@ -2731,7 +2738,9 @@ mod tests {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         a.cmd_tx = Some(tx);
-        a.selected = Some(Device::default());
+        let mut device = Device::default();
+        device.flags.can_erase = true;
+        a.selected = Some(device);
         a.handle_key(key(KeyCode::Enter));
         assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
         a.handle_key(key(KeyCode::Char('y')));
@@ -2766,7 +2775,9 @@ mod tests {
             },
             simulated: false,
         };
-        a.selected = Some(Device::default());
+        let mut device = Device::default();
+        device.flags.can_erase = true;
+        a.selected = Some(device);
         a
     }
 
@@ -2851,6 +2862,21 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn unsupported_erase_is_blocked_without_confirm() {
+        let mut a = op_ready_app();
+        a.selected.as_mut().unwrap().flags.can_erase = false;
+        a.handle_key(key(KeyCode::Char('e')));
+        assert!(a.modal.is_none());
+        assert!(a.op_running.is_none());
+        assert!(a
+            .log_lines
+            .back()
+            .unwrap()
+            .msg
+            .contains("does not support electrical erase"));
     }
 
     #[test]

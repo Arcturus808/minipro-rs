@@ -327,11 +327,14 @@ fn run_in_transaction(
             Ok(OpOutcome::Verified)
         }
         OpKind::Erase => {
-            let supported = device.flags.can_erase;
-            if supported {
-                erase_chip(h).map_err(|e| e.to_string())?;
+            if !device.flags.can_erase {
+                return Err(format!(
+                    "{} does not support electrical erase (UV EPROMs require UV light)",
+                    device.name
+                ));
             }
-            Ok(OpOutcome::Erased { supported })
+            erase_chip(h).map_err(|e| e.to_string())?;
+            Ok(OpOutcome::Erased { supported: true })
         }
         OpKind::Blank => match blank_check(h) {
             Ok(()) => Ok(OpOutcome::Blank),
