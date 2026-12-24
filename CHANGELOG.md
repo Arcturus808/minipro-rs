@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-23
+
 ### Added
 
 - **Insert file into the hex buffer at an offset** — the hex viewer's new "Insert file…" button splices a binary file, or a chosen range of one (start-in-file and length fields), into the buffer at a chosen chip address. The splice lands as ordinary pending edits: visibly highlighted in the viewer, revertible in a single Ctrl+Z (multi-byte edits are now transactioned — one undo reverts the whole splice rather than corrupting it byte-by-byte, with prior colliding edits restored), comparable against the chip with the smart diff, and written through the unchanged write-from-buffer path. The dialog validates live with a concrete summary before committing; a placement that would extend past the buffer end is refused rather than silently truncated, since the buffer is chip-shaped and an oversized placement is almost certainly an addressing mistake. Intel HEX/SREC/JEDEC inputs are refused with an explanation — they carry their own addresses, so explicit-offset semantics would be ambiguous. This is the small-patch-on-golden-image ROM workflow (patching bytes at fixed addresses inside a known-good image) and the multi-region embedded workflow (bootloader/application/per-unit data at separate bases), a placement control family XGPro's own file loading has long offered.

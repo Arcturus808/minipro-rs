@@ -197,7 +197,11 @@ release pipeline remains the authority on packaging.
    - *Version-bearing shots are stale every release by definition* —
      the GUI top bar and TUI border title render the version. Current
      set: `minipro_rs_dark.png`, `minipro_rs_light.png`,
-     `minipro_rs_tui.png`, `hex_editor_tui.png`. Re-derive it with
+     `minipro_rs_tui.png`, `hex_editor_tui.png`, `config_view_tui.png`
+     (every full-window TUI capture carries the border title — the
+     set is derived, not memorized: `config_view_tui.png` went
+     undocumented as version-bearing until the 0.17.0 prep re-derived
+     it). Re-derive it with
      `grep -rn "pkg.version\|CARGO_PKG_VERSION" gui/src crates/minipro-tui`
      in case a new surface picks up a version string.
    - *Appearance drift* — any other PNG showing a UI surface that
