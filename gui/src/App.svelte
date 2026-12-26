@@ -2299,7 +2299,7 @@
           This will write all fuse and lock bit values to the chip.
           {#if !configIsLive}
             <div style="color: #dc2626; margin-top: 8px; font-weight: 600;">
-              The chip has not been read — the panel shows database defaults, which may not match the chip's actual configuration. Writing will overwrite every fuse and lock value with these defaults.
+              Caution: The values in the panel are database defaults, which may not match this chip's actual configuration. Writing now replaces every fuse and lock bit with those defaults — including bits you did not change. If you only meant to change specific bits, read the chip first, then make your changes.
             </div>
           {/if}
           {#if hasDangerousFuseChange()}

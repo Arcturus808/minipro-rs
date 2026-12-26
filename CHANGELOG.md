@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Changed
+
+- **Write-config confirmation warning reworded around the write's actual effect** — the never-read warning previously opened with "The chip has not been read", framing the hazard as a skipped procedural step and inviting the misreading that a read operation was being warned about during a write. It now leads with what the write will do — the panel values are database defaults that may not match the chip, writing replaces every fuse and lock bit with them including untouched bits — and presents reading first as the remedy, with the ordering note that edits must come after the read. The warning also gains a "Caution:" signal word, completing a severity tier system with the sibling "Warning:" block (dangerous fuse bits) that renders alongside it for AVR devices: caution for the usually-recoverable blind-defaults write, warning for the direct ISP-bricking vector.
+
 ## [0.17.0] - 2026-12-23
 
 ### Added
