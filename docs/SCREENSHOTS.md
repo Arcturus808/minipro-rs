@@ -151,12 +151,10 @@ Window title bar in frame (do NOT crop). Version badge reads current.
 
 GUI Config panel crop, light theme. Select `ATTINY85V@DIP8`, open Config,
 then click the read-config-from-chip button and let the read complete before
-capturing — the read is what clears the amber "database defaults" banner and
-the muted value rendering, so a capture without it shows the unread-provenance
-state instead of live chip values (before the liveness indication existed, the
-panel opened with defaults visually identical to live values — this exact
-mistake happened in the v0.16.0 session; caught only because the TUI
-cross-check disagreed).
+capturing — since the provenance rework the panel opens as a pure reference
+(`--` values, no inputs at all), and the read is what enters edit mode with
+live chip values measured against the chip-read baseline; a capture without
+it shows the reference state instead of live chip values.
 Fuse values vary with the chip's programming history — the continuity anchor
 is the flash CRC, not fuse values. The crop spans the Operations bar through
 the fuse panels — no app header in frame. Region capture, no processing crop.
