@@ -171,6 +171,14 @@
     })),
   );
   let cfgWriteGate = $derived(writeGate(configBaseline, configData));
+  // Panel-vs-chip divergence for provenance copy: true exactly when the
+  // working image differs from a chip-read baseline. Not Phase 1b dirty
+  // tracking — just honest labeling of what the values on screen are.
+  let cfgDivergent = $derived(
+    configBaseline.provenance === "chip" && configData !== null
+      ? !configImagesEqual(configBaseline.data, configData)
+      : false,
+  );
   // Read-conflict resolution state: a read that would clobber a divergent
   // working image is held until the user chooses.
   let showConfigReadConflict = $state(false);
@@ -1529,11 +1537,15 @@
                       </div>
                     {:else if configBaseline.provenance === "none"}
                       <div class="bg-amber-500/10 border border-amber-500/20 rounded-md px-3 py-1.5">
-                        <p class="text-xs text-amber-700-200 font-medium">Factory defaults — not read from chip. Editing the template; the chip's actual configuration is unknown.</p>
+                        <p class="text-xs text-amber-700-200 font-medium">Factory defaults — the chip's actual values are unknown until you read them.</p>
+                      </div>
+                    {:else if cfgDivergent}
+                      <div class="bg-primary-500/10 border border-primary-500/20 rounded-md px-3 py-1.5">
+                        <p class="text-xs text-primary-700-200 font-medium">Values below differ from the chip's — writing will program exactly what you see.</p>
                       </div>
                     {:else}
                       <div class="bg-primary-500/10 border border-primary-500/20 rounded-md px-3 py-1.5">
-                        <p class="text-xs text-primary-700-200 font-medium">Values read from chip — edits are measured against this baseline.</p>
+                        <p class="text-xs text-primary-700-200 font-medium">Values from the chip.</p>
                       </div>
                     {/if}
                     {#if $selectedDevice.invert_fuse_bits && configExpanded}
