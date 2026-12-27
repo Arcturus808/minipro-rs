@@ -1354,9 +1354,13 @@ successful read re-establishes it.
 
 **Layout: the config editor lives in the lower operation-scoped surface**,
 not the operations strip — the same pattern as the logic-test grid. The
-operations strip keeps only operation chrome (the tab row, the Pin Contact
-Check gate, and the big Start button, which is the strip's Read for this
-operation); everything value-bearing renders below in a fixed/scroll/fixed
+operations strip keeps only the tab row and the Pin Contact Check gate —
+there is no strip Start button for config at all, because config is an
+interactive surface rather than a one-shot operation (the one-shot Start
+model could only misrepresent Read as THE operation with Write hidden
+elsewhere, and every state already has its own fixed action: the reference
+CTA read, the edit-mode footer pair, or the SPI-NOR panel buttons);
+everything value-bearing renders below in a fixed/scroll/fixed
 composition inside one card: the provenance banner or reference-mode CTA
 card is pinned in a non-scrolling header (provenance state must never
 scroll out of view), the collapsible editor — hex summary or decoder cards,

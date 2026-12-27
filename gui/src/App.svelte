@@ -343,9 +343,10 @@
     !$programmer || ["TL866A", "TL866CS", "TL866II+"].includes($programmer.model)
   );
 
-  // Custom start button label per operation
+  // Start button label per operation. Config is absent by design: the strip
+  // button never renders for it — config is an interactive surface whose
+  // actions live in the lower-surface panel, not a one-shot operation.
   let startButtonLabel = $derived(
-    $activeOperation === "config" ? "Read Config from Chip" :
     $activeOperation ? `Start ${opLabel}` : ""
   );
   let opFileHint = $derived(
@@ -930,14 +931,6 @@
       }
       case "logic_test":
         await doLogicTest(icspMode, overrideVcc || null);
-        break;
-      case "config":
-        // SPI NOR: the Config panel shows the status register instead of fuses.
-        if (isSpiNor && !($selectedDevice?.config && $selectedDevice.config.type === "Mcu")) {
-          await readSpiStatus();
-          break;
-        }
-        await doReadConfig();
         break;
     }
   }
@@ -1659,7 +1652,12 @@
               </div>
             {/if}
 
-            <!-- Start button -->
+            <!-- Start button — one-shot operations only. Config is an
+                 interactive surface, not a one-shot: its actions (Read in the
+                 reference CTA or edit-mode footer, Write in the footer) live
+                 in the lower-surface panel where they belong, so the strip
+                 renders no start button for it. -->
+            {#if $activeOperation !== "config"}
             <div class="flex flex-col gap-2">
               {#if opFileHint && !($activeOperation === "write" && hasHexData)}
                 <span class="text-xs opacity-60 text-center">{opFileHint}</span>
@@ -1703,6 +1701,7 @@
                 </button>
               {/if}
             </div>
+            {/if}
             {:else}
               <div class="border border-dashed border-surface-300-600 rounded-lg p-6 text-center">
                 <svg xmlns="http://www.w3.org/2000/svg" class="h-8 w-8 mx-auto mb-2 opacity-40" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
@@ -2529,7 +2528,7 @@
       <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 380px; max-width: 460px;">
         <div style="font-size: 15px; font-weight: 600; margin-bottom: 14px;">Config Read Complete</div>
         <div style="font-size: 12px; line-height: 1.5; margin-bottom: 14px;">
-          The chip's values differ from the working values in the panel. Either way the chip's values become the reference baseline — the choice is what happens to your working values.
+          The chip's values differ from the values in the panel. Keep the panel's values, replace them with the chip's, or discard this read.
         </div>
         <div style="display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap;">
           <button
