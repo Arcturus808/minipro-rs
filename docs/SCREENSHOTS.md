@@ -147,7 +147,7 @@ run a Read. Frame shows the completed read — hex viewer populated, log with
 pin-contact / chip-ID / read-complete sequence, ZIF panel all pins OK.
 Window title bar in frame (do NOT crop). Version badge reads current.
 
-### `minipro_rs_cnf_lt.png` (851×631)
+### `minipro_rs_cnf_lt.png` (704×668)
 
 GUI Config panel crop, light theme. Select `ATTINY85V@DIP8`, open Config,
 expand the CONFIG section, then click Read Config from Chip and let the
