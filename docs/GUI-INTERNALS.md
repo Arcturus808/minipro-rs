@@ -1273,33 +1273,109 @@ hidden favorites still exist in the store and reappear when a compatible
 programmer is connected. While the check is in flight, unknown entries are
 shown (`available !== false`).
 
-### Config panel state (`$effect.pre`)
+### Config panel provenance state machine (Phase 1a)
 
-`configData` in `App.svelte` is initialized via `$effect.pre` (not `$effect`)
-so it refreshes before DOM re-render when `$selectedDevice` changes. Using
-`$effect` caused stale fuse names from the previous device to flash briefly
-before the effect ran. The effect also has an `else` branch to reset
-`configData` to `null` when the device has no MCU config.
+The config panel is built on two orthogonal layers whose logic lives in
+`gui/src/lib/configState.ts` as pure, vitest-covered functions — the design
+source is ROADMAP.md "Config panel provenance rework", and the reasoning
+there is load-bearing for any change here:
 
-**Liveness tracking (`configIsLive`):** the pre-populated values are database
-`default_value`s, *not* chip state — and before this tracking existed they
-were visually indistinguishable from a live read, a read-modify-write
-bricking vector (trust the display, edit one bit, write — and every other
-fuse gets defaults, including the ISP-killing ones). `configIsLive` is the
-provenance flag: `false` whenever defaults populate (device selection, and
-`selectOp("config")` — note that entering the Config operation re-resets to
-defaults, so switching away and back costs the read state — pre-existing
-behavior, deliberately conservative: the flag never overstates liveness),
-`true` after a successful config read (merge or replace path) or write (the
-chip then provably holds the panel values). While `false`: an amber
-"database defaults" banner tops the panel, the hex inputs and bit decoder
-render at reduced opacity (still editable — ghosted-provisional, not
-disabled), and the write-confirmation dialog prepends a red warning that
-every fuse/lock will be overwritten with defaults. The confirmation already
-gates every config write, so intentional factory-default writes keep their
-existing single-click cost — the protection is informational, not a new
-speed bump. Do not bypass the flag for convenience features; if a future
-auto-read-on-entry is ever added, it must set the flag only on success.
+- **Baseline** (`configBaseline`, type `BaselineState`) — the app's last
+  verified knowledge of chip truth: `none` (never read), `chip` (a
+  successful read established these bytes), or `invalidated` (a failed or
+  interrupted write destroyed confidence — data discarded, since distrusted
+  bytes must never influence anything, but distinct from never-read because
+  the user's situation differs).
+- **Working image** (`configData`, `ConfigData | null`) — user intent,
+  editable. `null` in reference mode: no provenance-backed values exist, so
+  the panel renders schema-only and Write does not exist.
+
+Baseline provenance and working seed are independent dimensions — the
+factory-reset flow (load defaults, then read, keep the draft) leaves
+baseline=chip while the working image stays defaults-seeded, so neither can
+represent the other. Never represent them as a linear state list; "modified"
+is not a state, it is chip-baseline plus divergence.
+
+**Reference vs edit mode.** Device selection resets both layers via
+`$effect.pre` (before DOM re-render, so no stale-device flash) — the effect
+must read `void $selectedDevice` to actually track the store; an effect that
+only writes state has no reactive dependencies and runs once at mount. In
+reference mode the schema (bit names, positions, grouping, dangerous-bit
+documentation) renders at full contrast with the `--`/dash vocabulary in
+value positions and no input elements anywhere — muting was the old,
+failed mitigation: it conflated defaults with chip data and trained users to
+ignore the panel. Factory defaults are documentation and appear in tooltips
+(the `defaultValue` prop on `FuseBitDecoder`), never in value positions.
+
+**Initialization paths** are the only way into edit mode, both explicit:
+Read Config from Chip (primary CTA, adopts the read as both working image
+and chip baseline) and Load factory defaults (secondary; seeds the template
+as working values with baseline still `none` — the factory-reset workflow).
+Load-defaults confirms first when the working image diverges from the
+template, because replacing it would silently destroy user edits — the
+never-silently-destroy-work rule applies to every initialization path, not
+just reads. Tab entry has no hardware side effects and does not
+reinitialize the panel.
+
+**Read-arrival resolution** (`resolveReadArrival`): a read completing while
+a divergent working image exists prompts replace / keep / cancel instead of
+silently clobbering user work. The rule is data-derived, not event-derived —
+if the incoming read is identical to the working image it adopts without
+prompting regardless of how the working image got there. "Keep" updates the
+baseline to chip truth while the working image stays user intent, which is
+the correct factory-reset verification: the (Phase 1b) diff then shows
+chip-truth → user-intent.
+
+**Write gating** (`writeGate`) is a friction gradient, not a block:
+`absent` in reference mode (no working image — the Write button does not
+exist, disabled by construction), `disabled-clean` when working equals the
+chip baseline (nothing to write), `normal-confirm` for an edit against known
+chip truth, and `strong-confirm` with no valid baseline — the unconditional
+overwrite of unknown state, whose confirmation copy says exactly that,
+offers the chip-erase escape hatch for locked chips (erase clears lock
+bits), and labels the commit button "Overwrite Everything" because the label
+is the last thing read. Locked chips prove the no-read write path must
+exist; the gradient teaches the safe workflow instead of forbidding the
+legitimate one.
+
+**INTERIM Phase 1a limitation:** write success sets baseline provenance
+`chip` from the *written* bytes without read-back verification — the
+pre-rework behavior, kept because strict verification false-fails on
+reserved bits that do not read back cleanly until per-family readback
+semantics are validated. Phase 2 replaces this with the write+verify
+compound operation; never treat the post-write baseline as verified truth
+in new code, and never update it optimistically mid-write.
+
+**Operational lifecycle** (write-in-progress, write-failure) is not part of
+this state machine — it belongs to the global operation stores. The panel
+reacts to it: a failed config write invalidates the baseline (working image
+survives — user intent must not vaporize when hardware hiccups), a
+successful read re-establishes it.
+
+**Layout: the config editor lives in the lower operation-scoped surface**,
+not the operations strip — the same pattern as the logic-test grid. The
+operations strip keeps only the tab row and the Pin Contact Check gate —
+there is no strip Start button for config at all, because config is an
+interactive surface rather than a one-shot operation (the one-shot Start
+model could only misrepresent Read as THE operation with Write hidden
+elsewhere, and every state already has its own fixed action: the reference
+CTA read, the edit-mode footer pair, or the SPI-NOR panel buttons);
+everything value-bearing renders below in a fixed/scroll/fixed
+composition inside one card: the provenance banner or reference-mode CTA
+card is pinned in a non-scrolling header (provenance state must never
+scroll out of view), the collapsible editor — hex summary or decoder cards,
+plus user-fuse and calibration readouts — scrolls in the middle region, and
+in edit mode a non-scrolling footer carries Read Config from Chip beside
+Write Config to Chip (the quiet truth-refresh next to the consequential
+act — re-reading mid-edit is how the read-arrival resolution prompt is
+reached, so it must be as reachable as Write). Action controls are chrome,
+not content: they never scroll. Reference mode has no footer because Write
+does not exist there and Read is already in the fixed CTA card. The lower
+surface's decoder region has no `max-h` cap of its own — the scroll region
+handles overflow, replacing the old `max-h-[50vh]` nested scrollbox. The
+SPI-NOR status-register panel and the no-config empty state share the same
+lower surface; the hex viewer only renders for buffer-oriented operations
+(read/write/verify/erase/blank-check/chip-id).
 
 ### Fuse bit decoder
 
