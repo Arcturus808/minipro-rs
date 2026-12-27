@@ -1352,6 +1352,27 @@ reacts to it: a failed config write invalidates the baseline (working image
 survives — user intent must not vaporize when hardware hiccups), a
 successful read re-establishes it.
 
+**Layout: the config editor lives in the lower operation-scoped surface**,
+not the operations strip — the same pattern as the logic-test grid. The
+operations strip keeps only operation chrome (the tab row, the Pin Contact
+Check gate, and the big Start button, which is the strip's Read for this
+operation); everything value-bearing renders below in a fixed/scroll/fixed
+composition inside one card: the provenance banner or reference-mode CTA
+card is pinned in a non-scrolling header (provenance state must never
+scroll out of view), the collapsible editor — hex summary or decoder cards,
+plus user-fuse and calibration readouts — scrolls in the middle region, and
+in edit mode a non-scrolling footer carries Read Config from Chip beside
+Write Config to Chip (the quiet truth-refresh next to the consequential
+act — re-reading mid-edit is how the read-arrival resolution prompt is
+reached, so it must be as reachable as Write). Action controls are chrome,
+not content: they never scroll. Reference mode has no footer because Write
+does not exist there and Read is already in the fixed CTA card. The lower
+surface's decoder region has no `max-h` cap of its own — the scroll region
+handles overflow, replacing the old `max-h-[50vh]` nested scrollbox. The
+SPI-NOR status-register panel and the no-config empty state share the same
+lower surface; the hex viewer only renders for buffer-oriented operations
+(read/write/verify/erase/blank-check/chip-id).
+
 ### Fuse bit decoder
 
 The config panel shows a bit-level fuse decoder (`FuseBitDecoder.svelte`) when

@@ -1506,399 +1506,6 @@
                       Pin Contact Check
                     </label>
                   </div>
-                  <div class="col-span-2 space-y-3">
-                    {#if configData === null}
-                      <!-- Reference mode: no values exist. Schema below is the
-                           interactive datasheet; the two initialization paths
-                           are the only ways into edit mode. -->
-                      <div class="bg-surface-100-900 border border-surface-300-700 rounded-md px-3 py-2.5 space-y-2">
-                        <p class="text-xs opacity-70">No values yet — the layout below is reference only. Read the chip to see its actual configuration, or load factory defaults to edit the template.</p>
-                        <div class="flex gap-2">
-                          <button
-                            class="btn preset-filled-primary-500 text-xs px-3 py-1.5 font-semibold"
-                            onclick={doReadConfig}
-                            disabled={$isRunning || !$isConnected}
-                            title={!$isConnected ? "No programmer connected" : "Read all fuse and lock values from the chip"}
-                          >
-                            Read Config from Chip
-                          </button>
-                          <button
-                            class="btn preset-tonal text-xs px-3 py-1.5"
-                            onclick={loadFactoryDefaults}
-                            title="Load database factory defaults as editable working values — a template, not chip data"
-                          >
-                            Load factory defaults
-                          </button>
-                        </div>
-                      </div>
-                    {:else if configBaseline.provenance === "invalidated"}
-                      <div class="bg-error-500/10 border border-error-500/30 rounded-md px-3 py-1.5">
-                        <p class="text-xs text-error-700-300 font-medium">Write incomplete — chip state unknown. Values shown are your working copy; read the chip before trusting them.</p>
-                      </div>
-                    {:else if configBaseline.provenance === "none"}
-                      <div class="bg-amber-500/10 border border-amber-500/20 rounded-md px-3 py-1.5">
-                        <p class="text-xs text-amber-700-200 font-medium">Factory defaults — the chip's actual values are unknown until you read them.</p>
-                      </div>
-                    {:else if cfgDivergent}
-                      <div class="bg-primary-500/10 border border-primary-500/20 rounded-md px-3 py-1.5">
-                        <p class="text-xs text-primary-700-200 font-medium">Values below differ from the chip's — writing will program exactly what you see.</p>
-                      </div>
-                    {:else}
-                      <div class="bg-primary-500/10 border border-primary-500/20 rounded-md px-3 py-1.5">
-                        <p class="text-xs text-primary-700-200 font-medium">Values from the chip.</p>
-                      </div>
-                    {/if}
-                    {#if $selectedDevice.invert_fuse_bits && configExpanded}
-                      <div class="bg-primary-500/10 border border-primary-500/20 rounded-md px-3 py-2">
-                        <p class="text-xs text-primary-700-200 font-medium">AVR fuse convention: bit = 0 means programmed (active), bit = 1 means unprogrammed</p>
-                      </div>
-                    {/if}
-                    <!-- Collapsible fuse/lock bit editor -->
-                    <div class="bg-surface-100-900 rounded-lg overflow-hidden">
-                      <!-- Toggle header with collapsed summary -->
-                      <div class="w-full flex items-center gap-2 px-3 py-2">
-                        <button
-                          class="flex items-center gap-2 text-sm font-semibold opacity-70 hover:opacity-100 transition-opacity"
-                          onclick={() => configExpanded = !configExpanded}
-                          aria-expanded={configExpanded}
-                        >
-                          <svg
-                            class="h-4 w-4 transition-transform shrink-0"
-                            style:transform={configExpanded ? "rotate(90deg)" : "rotate(0deg)"}
-                            xmlns="http://www.w3.org/2000/svg"
-                            fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
-                          >
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
-                          </svg>
-                          <span class="uppercase tracking-wider">Config</span>
-                        </button>
-                        <button
-                          class="opacity-50 hover:opacity-100 transition-opacity p-1 rounded border border-transparent hover:border-surface-200-800 shrink-0"
-                          onclick={() => showConfigHelp = true}
-                          title="Config help"
-                          aria-label="Config help"
-                        >
-                          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                          </svg>
-                        </button>
-                        <div class="flex-1"></div>
-                        {#if configData !== null}
-                          <button
-                            class="text-xs opacity-50 hover:opacity-100 underline transition-opacity shrink-0"
-                            onclick={loadFactoryDefaults}
-                            disabled={$isRunning}
-                            title="Replace working values with database factory defaults"
-                          >
-                            Load factory defaults
-                          </button>
-                        {/if}
-                      </div>
-                        <!-- Collapsed: hex summary — inputs in edit mode,
-                             display text in reference mode (no input elements
-                             exist without provenance-backed values). -->
-                        {#if !configExpanded}
-                          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 ml-2 flex-1">
-                            {#each cfgRows as row}
-                              <div class="flex items-center gap-1">
-                                <span class="text-xs font-mono opacity-50" title="{row.schema.name} — factory default: 0x{formatFuseHex(row.schema.default_value)}">{row.schema.display_name}:</span>
-                                {#if row.value === null}
-                                  <span class="text-xs font-mono px-1 py-0.5 opacity-40 select-none">{"-".repeat(fuseHexDigits())}</span>
-                                {:else}
-                                  <input
-                                    type="text"
-                                    class="input text-xs font-mono px-1 py-0.5"
-                                    style:width={fuseInputWidth()}
-                                    value={formatFuseHex(row.value)}
-                                    onchange={(e) => {
-                                      const v = parseInt(e.currentTarget.value, 16);
-                                      if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setCfgValue(row.index, v);
-                                    }}
-                                    onclick={(e) => e.stopPropagation()}
-                                    maxlength={fuseHexDigits()}
-                                  />
-                                {/if}
-                              </div>
-                            {/each}
-                            {#each lockRows as row}
-                              <div class="flex items-center gap-1">
-                                <span class="text-xs font-mono opacity-50" title="{row.schema.name} — factory default: 0x{formatFuseHex(row.schema.default_value)}">{row.schema.display_name}:</span>
-                                {#if row.value === null}
-                                  <span class="text-xs font-mono px-1 py-0.5 opacity-40 select-none">{"-".repeat(fuseHexDigits())}</span>
-                                {:else}
-                                  <input
-                                    type="text"
-                                    class="input text-xs font-mono px-1 py-0.5"
-                                    style:width={fuseInputWidth()}
-                                    value={formatFuseHex(row.value)}
-                                    onchange={(e) => {
-                                      const v = parseInt(e.currentTarget.value, 16);
-                                      if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setLockValue(row.index, v);
-                                    }}
-                                    onclick={(e) => e.stopPropagation()}
-                                    maxlength={fuseHexDigits()}
-                                  />
-                                {/if}
-                              </div>
-                            {/each}
-                          </div>
-                        {/if}
-                      <!-- Expanded: full bit-level decoder -->
-                      {#if configExpanded}
-                        <div class="px-3 pb-3">
-                          {#key selectedDeviceKey}
-                          <div class="flex flex-wrap gap-3 max-h-[50vh] overflow-y-auto">
-                            {#if $fuseBitDefs}
-                              {@const totalCards = cfgRows.length + lockRows.length}
-                              {@const singleCard = totalCards === 1}
-                              <!-- Bit-level fuse decoder (AVR configs with known bit layouts) -->
-                              {#if cfgRows.length > 0}
-                                <div class="flex flex-wrap gap-2 flex-1 items-stretch">
-                                  {#each cfgRows as row}
-                                    {@const byteDef = $fuseBitDefs.fuse_bytes[row.index]}
-                                    {#if byteDef}
-                                      <FuseBitDecoder
-                                        byteDef={byteDef}
-                                        value={row.value}
-                                        defaultValue={row.schema.default_value}
-                                        displayName={row.schema.display_name}
-                                        invertFuseBits={$selectedDevice.invert_fuse_bits}
-                                        onchange={(v) => setCfgValue(row.index, v)}
-                                        isSingleCard={singleCard}
-                                      />
-                                    {:else}
-                                      <!-- Fallback: no bit def for this fuse byte -->
-                                      <div class="bg-surface-100-900 rounded-lg p-3 space-y-2">
-                                        <div class="flex items-center justify-between">
-                                          <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">{row.schema.display_name}</span>
-                                          <div class="flex items-center gap-2">
-                                            <span class="text-xs font-mono opacity-50">0x</span>
-                                            {#if row.value === null}
-                                              <span class="text-xs font-mono px-1 py-0.5 opacity-40 select-none">{"-".repeat(fuseHexDigits())}</span>
-                                            {:else}
-                                              <input
-                                                type="text"
-                                                class="input text-xs font-mono px-1 py-0.5"
-                                                style:width={fuseInputWidth()}
-                                                value={formatFuseHex(row.value)}
-                                                onchange={(e) => {
-                                                  const v = parseInt(e.currentTarget.value, 16);
-                                                  if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setCfgValue(row.index, v);
-                                                }}
-                                                maxlength={fuseHexDigits()}
-                                              />
-                                            {/if}
-                                          </div>
-                                        </div>
-                                      </div>
-                                    {/if}
-                                  {/each}
-                                </div>
-                              {/if}
-                              {#if lockRows.length > 0}
-                                <div class="flex flex-col gap-2 flex-1 items-start">
-                                  {#each lockRows as row (selectedDeviceKey + '-lock-' + row.index)}
-                                    {@const byteDef = $fuseBitDefs.lock_bytes[row.index]}
-                                    {#if byteDef}
-                                      <FuseBitDecoder
-                                        byteDef={byteDef}
-                                        value={row.value}
-                                        defaultValue={row.schema.default_value}
-                                        displayName={row.schema.display_name}
-                                        invertFuseBits={$selectedDevice.invert_fuse_bits}
-                                        onchange={(v) => setLockValue(row.index, v)}
-                                        isSingleCard={singleCard}
-                                      />
-                                    {:else}
-                                      <div class="bg-surface-100-900 rounded-lg p-3 space-y-2">
-                                        <div class="flex items-center justify-between">
-                                          <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">{row.schema.display_name}</span>
-                                          <div class="flex items-center gap-2">
-                                            <span class="text-xs font-mono opacity-50">0x</span>
-                                            {#if row.value === null}
-                                              <span class="text-xs font-mono px-1 py-0.5 opacity-40 select-none">{"-".repeat(fuseHexDigits())}</span>
-                                            {:else}
-                                              <input
-                                                type="text"
-                                                class="input text-xs font-mono px-1 py-0.5"
-                                                style:width={fuseInputWidth()}
-                                                value={formatFuseHex(row.value)}
-                                                onchange={(e) => {
-                                                  const v = parseInt(e.currentTarget.value, 16);
-                                                  if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setLockValue(row.index, v);
-                                                }}
-                                                maxlength={fuseHexDigits()}
-                                              />
-                                            {/if}
-                                          </div>
-                                        </div>
-                                      </div>
-                                    {/if}
-                                  {/each}
-                                </div>
-                              {/if}
-                            {:else}
-                              <!-- Hex-only fallback (no bit definitions available) -->
-                              {#if cfgRows.length > 0}
-                                <div class="bg-surface-100-900 rounded-lg p-3 space-y-2 flex-1 min-w-[240px]">
-                                  <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">Fuses</span>
-                                  {#each cfgRows as row}
-                                    <div class="flex items-center gap-3">
-                                      <span class="text-xs font-mono font-semibold opacity-70 w-12">{row.schema.name}</span>
-                                      {#if row.value === null}
-                                        <span class="text-xs font-mono px-1 py-0.5 opacity-40 select-none">{"-".repeat(fuseHexDigits())}</span>
-                                      {:else}
-                                        <input
-                                          type="text"
-                                          class="input text-xs font-mono px-1 py-0.5"
-                                          style:width={fuseInputWidth()}
-                                          value={formatFuseHex(row.value)}
-                                          onchange={(e) => {
-                                            const v = parseInt(e.currentTarget.value, 16);
-                                            if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setCfgValue(row.index, v);
-                                          }}
-                                        />
-                                      {/if}
-                                      <span class="flex items-center gap-2 text-xs flex-1">
-                                        <span class={isDangerousFuse(row.schema.name) ? "text-red-500 font-semibold" : ""}>{row.schema.display_name}</span>
-                                        {#if isDangerousFuse(row.schema.name)}<span class="text-red-500 text-[10px]" title="Dangerous — may disable programming access">!</span>{/if}
-                                      </span>
-                                    </div>
-                                  {/each}
-                                </div>
-                              {/if}
-                              {#if lockRows.length > 0}
-                                <div class="bg-surface-100-900 rounded-lg p-3 space-y-2 flex-1 min-w-[240px]">
-                                  <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">Lock Bits</span>
-                                  {#each lockRows as row}
-                                    <div class="flex items-center gap-3">
-                                      <span class="text-xs font-mono font-semibold opacity-70 w-12">{row.schema.name}</span>
-                                      {#if row.value === null}
-                                        <span class="text-xs font-mono px-1 py-0.5 opacity-40 select-none">{"-".repeat(fuseHexDigits())}</span>
-                                      {:else}
-                                        <input
-                                          type="text"
-                                          class="input text-xs font-mono px-1 py-0.5"
-                                          style:width={fuseInputWidth()}
-                                          value={formatFuseHex(row.value)}
-                                          onchange={(e) => {
-                                            const v = parseInt(e.currentTarget.value, 16);
-                                            if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setLockValue(row.index, v);
-                                          }}
-                                        />
-                                      {/if}
-                                      <span class="flex items-center gap-2 text-xs flex-1">
-                                        <span>{row.schema.display_name}</span>
-                                      </span>
-                                    </div>
-                                  {/each}
-                                </div>
-                              {/if}
-                            {/if}
-                          </div>
-                          {/key}
-                        </div>
-                      {/if}
-                    </div>
-                    {#if (configData?.user_fuses.length ?? 0) > 0}
-                      <div class="bg-surface-100-900 rounded-lg p-3 space-y-2">
-                        <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">User/ID Fuses</span>
-                        <div class="text-xs font-mono opacity-70">{configData?.user_fuses.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ')}</div>
-                      </div>
-                    {/if}
-                    {#if (configData?.calibration.length ?? 0) > 0}
-                      <div class="bg-surface-100-900 rounded-lg p-3 space-y-2">
-                        <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">Calibration Bytes</span>
-                        <div class="text-xs font-mono opacity-70">{configData?.calibration.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ')}</div>
-                      </div>
-                    {/if}
-                    {#if cfgWriteGate !== "absent"}
-                      <button
-                        class="btn preset-tonal-error text-sm px-3 py-2 w-full font-semibold"
-                        onclick={writeAllFuses}
-                        disabled={cfgWriteGate === "disabled-clean" || $isRunning}
-                        title={cfgWriteGate === "disabled-clean"
-                          ? "No changes to write — working values match the chip"
-                          : cfgWriteGate === "strong-confirm"
-                            ? "Write without a chip read — unconditional overwrite of unknown configuration"
-                            : "Write working values to the chip"}
-                      >
-                        Write Config to Chip
-                      </button>
-                    {/if}
-                  </div>
-                {:else if isSpiNor}
-                  <!-- 25-series SPI NOR: status register panel (no MCU fuses) -->
-                  <div class="col-span-2 space-y-3">
-                    <div class="bg-surface-100-900 rounded-lg p-3 space-y-3">
-                      <div class="flex items-center gap-2">
-                        <span class="uppercase tracking-wider text-sm font-semibold opacity-70">SPI Status Register</span>
-                        <button
-                          class="opacity-50 hover:opacity-100 transition-opacity p-1 rounded border border-transparent hover:border-surface-200-800 shrink-0"
-                          onclick={() => showSpiSrHelp = true}
-                          title="Status register help"
-                          aria-label="Status register help"
-                        >
-                          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                          </svg>
-                        </button>
-                        <div class="flex-1"></div>
-                        <span class="text-xs font-mono opacity-50">SR:</span>
-                        <input
-                          type="text"
-                          class="input text-xs font-mono px-1 py-0.5 w-14 text-center"
-                          value={spiStatus === null ? "" : srHex()}
-                          placeholder="--"
-                          onchange={(e) => {
-                            const v = parseInt(e.currentTarget.value, 16);
-                            if (!isNaN(v) && v >= 0 && v <= 0xff) spiStatus = v;
-                          }}
-                          onclick={(e) => e.stopPropagation()}
-                          maxlength={2}
-                        />
-                        <button
-                          class="btn preset-tonal text-xs px-2.5 py-1 disabled:opacity-40"
-                          onclick={readSpiStatus}
-                          disabled={$isRunning || !$isConnected}
-                        >
-                          Read
-                        </button>
-                        <button
-                          class="btn preset-tonal text-xs px-2.5 py-1 disabled:opacity-40"
-                          onclick={writeSpiStatus}
-                          disabled={$isRunning || !$isConnected || spiStatus === null}
-                        >
-                          Write
-                        </button>
-                      </div>
-                      <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-                        {#each SR_BITS as bit}
-                          <label
-                            class="flex items-center gap-1 text-xs font-mono"
-                            class:opacity-40={bit.ro}
-                            title={bit.ro ? `${bit.name} — driven by the chip, read-only` : undefined}
-                          >
-                            <input
-                              type="checkbox"
-                              class="checkbox"
-                              disabled={bit.ro || spiStatus === null}
-                              checked={spiStatus !== null && (spiStatus & (1 << bit.bit)) !== 0}
-                              onchange={(e) => toggleSrBit(bit.bit, e.currentTarget.checked)}
-                            />
-                            {bit.name}{bit.ro ? " (RO)" : ""}
-                          </label>
-                        {/each}
-                      </div>
-                      <p class="text-xs opacity-60">
-                        Block-protect (BP) and SRP bits are non-volatile — they persist across power cycles.
-                        WEL/WIP are driven by the chip. Bit names follow the common SR1 layout; extended parts
-                        (e.g. MX25L8006E, BP0–BP3 in bits 2–5) differ — check the datasheet.
-                      </p>
-                    </div>
-                  </div>
-                {:else}
-                  <p class="text-sm opacity-50 col-span-2">No configuration data for this device.</p>
                 {/if}
               {/if}
             </div>
@@ -2121,9 +1728,428 @@
         <ProgressPanel />
       </div>
 
-      <!-- Hex viewer / Logic test grid / Identify results -->
+      <!-- Config editor / Hex viewer / Logic test grid / Identify results -->
       <div class="flex-1 min-h-0">
-        {#if $activeOperation === "logic_test"}
+        {#if $activeOperation === "config"}
+          {#if configSchemaMcu}
+            <div class="card preset-filled-surface-100-900 border border-surface-200-800 h-full flex flex-col overflow-hidden">
+              <!-- Fixed header — provenance state never scrolls away -->
+              <div class="shrink-0 px-3 pt-3 pb-2 space-y-2 border-b border-surface-200-800">
+                {#if configData === null}
+                  <!-- Reference mode: no values exist. Schema below is the
+                       interactive datasheet; the two initialization paths
+                       are the only ways into edit mode. -->
+                  <div class="bg-surface-100-900 border border-surface-300-700 rounded-md px-3 py-2.5 space-y-2">
+                    <p class="text-xs opacity-70">No values yet — the layout below is reference only. Read the chip to see its actual configuration, or load factory defaults to edit the template.</p>
+                    <div class="flex gap-2">
+                      <button
+                        class="btn preset-filled-primary-500 text-xs px-3 py-1.5 font-semibold"
+                        onclick={doReadConfig}
+                        disabled={$isRunning || !$isConnected}
+                        title={!$isConnected ? "No programmer connected" : "Read all fuse and lock values from the chip"}
+                      >
+                        Read Config from Chip
+                      </button>
+                      <button
+                        class="btn preset-tonal text-xs px-3 py-1.5"
+                        onclick={loadFactoryDefaults}
+                        title="Load database factory defaults as editable working values — a template, not chip data"
+                      >
+                        Load factory defaults
+                      </button>
+                    </div>
+                  </div>
+                {:else if configBaseline.provenance === "invalidated"}
+                  <div class="bg-error-500/10 border border-error-500/30 rounded-md px-3 py-1.5">
+                    <p class="text-xs text-error-700-300 font-medium">Write incomplete — chip state unknown. Values shown are your working copy; read the chip before trusting them.</p>
+                  </div>
+                {:else if configBaseline.provenance === "none"}
+                  <div class="bg-amber-500/10 border border-amber-500/20 rounded-md px-3 py-1.5">
+                    <p class="text-xs text-amber-700-200 font-medium">Factory defaults — the chip's actual values are unknown until you read them.</p>
+                  </div>
+                {:else if cfgDivergent}
+                  <div class="bg-primary-500/10 border border-primary-500/20 rounded-md px-3 py-1.5">
+                    <p class="text-xs text-primary-700-200 font-medium">Values below differ from the chip's — writing will program exactly what you see.</p>
+                  </div>
+                {:else}
+                  <div class="bg-primary-500/10 border border-primary-500/20 rounded-md px-3 py-1.5">
+                    <p class="text-xs text-primary-700-200 font-medium">Values from the chip.</p>
+                  </div>
+                {/if}
+                {#if $selectedDevice?.invert_fuse_bits && configExpanded}
+                  <div class="bg-primary-500/10 border border-primary-500/20 rounded-md px-3 py-2">
+                    <p class="text-xs text-primary-700-200 font-medium">AVR fuse convention: bit = 0 means programmed (active), bit = 1 means unprogrammed</p>
+                  </div>
+                {/if}
+              </div>
+              <!-- Scrollable values region -->
+              <div class="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3">
+                <!-- Collapsible fuse/lock bit editor -->
+                <div class="bg-surface-100-900 rounded-lg overflow-hidden">
+                  <!-- Toggle header with collapsed summary -->
+                  <div class="w-full flex items-center gap-2 px-3 py-2">
+                    <button
+                      class="flex items-center gap-2 text-sm font-semibold opacity-70 hover:opacity-100 transition-opacity"
+                      onclick={() => configExpanded = !configExpanded}
+                      aria-expanded={configExpanded}
+                    >
+                      <svg
+                        class="h-4 w-4 transition-transform shrink-0"
+                        style:transform={configExpanded ? "rotate(90deg)" : "rotate(0deg)"}
+                        xmlns="http://www.w3.org/2000/svg"
+                        fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
+                      >
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+                      </svg>
+                      <span class="uppercase tracking-wider">Config</span>
+                    </button>
+                    <button
+                      class="opacity-50 hover:opacity-100 transition-opacity p-1 rounded border border-transparent hover:border-surface-200-800 shrink-0"
+                      onclick={() => showConfigHelp = true}
+                      title="Config help"
+                      aria-label="Config help"
+                    >
+                      <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                      </svg>
+                    </button>
+                    <div class="flex-1"></div>
+                    {#if configData !== null}
+                      <button
+                        class="text-xs opacity-50 hover:opacity-100 underline transition-opacity shrink-0"
+                        onclick={loadFactoryDefaults}
+                        disabled={$isRunning}
+                        title="Replace working values with database factory defaults"
+                      >
+                        Load factory defaults
+                      </button>
+                    {/if}
+                  </div>
+                    <!-- Collapsed: hex summary — inputs in edit mode,
+                         display text in reference mode (no input elements
+                         exist without provenance-backed values). -->
+                    {#if !configExpanded}
+                      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 ml-2 flex-1">
+                        {#each cfgRows as row}
+                          <div class="flex items-center gap-1">
+                            <span class="text-xs font-mono opacity-50" title="{row.schema.name} — factory default: 0x{formatFuseHex(row.schema.default_value)}">{row.schema.display_name}:</span>
+                            {#if row.value === null}
+                              <span class="text-xs font-mono px-1 py-0.5 opacity-40 select-none">{"-".repeat(fuseHexDigits())}</span>
+                            {:else}
+                              <input
+                                type="text"
+                                class="input text-xs font-mono px-1 py-0.5"
+                                style:width={fuseInputWidth()}
+                                value={formatFuseHex(row.value)}
+                                onchange={(e) => {
+                                  const v = parseInt(e.currentTarget.value, 16);
+                                  if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setCfgValue(row.index, v);
+                                }}
+                                onclick={(e) => e.stopPropagation()}
+                                maxlength={fuseHexDigits()}
+                              />
+                            {/if}
+                          </div>
+                        {/each}
+                        {#each lockRows as row}
+                          <div class="flex items-center gap-1">
+                            <span class="text-xs font-mono opacity-50" title="{row.schema.name} — factory default: 0x{formatFuseHex(row.schema.default_value)}">{row.schema.display_name}:</span>
+                            {#if row.value === null}
+                              <span class="text-xs font-mono px-1 py-0.5 opacity-40 select-none">{"-".repeat(fuseHexDigits())}</span>
+                            {:else}
+                              <input
+                                type="text"
+                                class="input text-xs font-mono px-1 py-0.5"
+                                style:width={fuseInputWidth()}
+                                value={formatFuseHex(row.value)}
+                                onchange={(e) => {
+                                  const v = parseInt(e.currentTarget.value, 16);
+                                  if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setLockValue(row.index, v);
+                                }}
+                                onclick={(e) => e.stopPropagation()}
+                                maxlength={fuseHexDigits()}
+                              />
+                            {/if}
+                          </div>
+                        {/each}
+                      </div>
+                    {/if}
+                  <!-- Expanded: full bit-level decoder -->
+                  {#if configExpanded}
+                    <div class="px-3 pb-3">
+                      {#key selectedDeviceKey}
+                      <div class="flex flex-wrap gap-3">
+                        {#if $fuseBitDefs}
+                          {@const totalCards = cfgRows.length + lockRows.length}
+                          {@const singleCard = totalCards === 1}
+                          <!-- Bit-level fuse decoder (AVR configs with known bit layouts) -->
+                          {#if cfgRows.length > 0}
+                            <div class="flex flex-wrap gap-2 flex-1 items-stretch">
+                              {#each cfgRows as row}
+                                {@const byteDef = $fuseBitDefs.fuse_bytes[row.index]}
+                                {#if byteDef}
+                                  <FuseBitDecoder
+                                    byteDef={byteDef}
+                                    value={row.value}
+                                    defaultValue={row.schema.default_value}
+                                    displayName={row.schema.display_name}
+                                    invertFuseBits={$selectedDevice?.invert_fuse_bits ?? false}
+                                    onchange={(v) => setCfgValue(row.index, v)}
+                                    isSingleCard={singleCard}
+                                  />
+                                {:else}
+                                  <!-- Fallback: no bit def for this fuse byte -->
+                                  <div class="bg-surface-100-900 rounded-lg p-3 space-y-2">
+                                    <div class="flex items-center justify-between">
+                                      <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">{row.schema.display_name}</span>
+                                      <div class="flex items-center gap-2">
+                                        <span class="text-xs font-mono opacity-50">0x</span>
+                                        {#if row.value === null}
+                                          <span class="text-xs font-mono px-1 py-0.5 opacity-40 select-none">{"-".repeat(fuseHexDigits())}</span>
+                                        {:else}
+                                          <input
+                                            type="text"
+                                            class="input text-xs font-mono px-1 py-0.5"
+                                            style:width={fuseInputWidth()}
+                                            value={formatFuseHex(row.value)}
+                                            onchange={(e) => {
+                                              const v = parseInt(e.currentTarget.value, 16);
+                                              if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setCfgValue(row.index, v);
+                                            }}
+                                            maxlength={fuseHexDigits()}
+                                          />
+                                        {/if}
+                                      </div>
+                                    </div>
+                                  </div>
+                                {/if}
+                              {/each}
+                            </div>
+                          {/if}
+                          {#if lockRows.length > 0}
+                            <div class="flex flex-col gap-2 flex-1 items-start">
+                              {#each lockRows as row (selectedDeviceKey + '-lock-' + row.index)}
+                                {@const byteDef = $fuseBitDefs.lock_bytes[row.index]}
+                                {#if byteDef}
+                                  <FuseBitDecoder
+                                    byteDef={byteDef}
+                                    value={row.value}
+                                    defaultValue={row.schema.default_value}
+                                    displayName={row.schema.display_name}
+                                    invertFuseBits={$selectedDevice?.invert_fuse_bits ?? false}
+                                    onchange={(v) => setLockValue(row.index, v)}
+                                    isSingleCard={singleCard}
+                                  />
+                                {:else}
+                                  <div class="bg-surface-100-900 rounded-lg p-3 space-y-2">
+                                    <div class="flex items-center justify-between">
+                                      <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">{row.schema.display_name}</span>
+                                      <div class="flex items-center gap-2">
+                                        <span class="text-xs font-mono opacity-50">0x</span>
+                                        {#if row.value === null}
+                                          <span class="text-xs font-mono px-1 py-0.5 opacity-40 select-none">{"-".repeat(fuseHexDigits())}</span>
+                                        {:else}
+                                          <input
+                                            type="text"
+                                            class="input text-xs font-mono px-1 py-0.5"
+                                            style:width={fuseInputWidth()}
+                                            value={formatFuseHex(row.value)}
+                                            onchange={(e) => {
+                                              const v = parseInt(e.currentTarget.value, 16);
+                                              if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setLockValue(row.index, v);
+                                            }}
+                                            maxlength={fuseHexDigits()}
+                                          />
+                                        {/if}
+                                      </div>
+                                    </div>
+                                  </div>
+                                {/if}
+                              {/each}
+                            </div>
+                          {/if}
+                        {:else}
+                          <!-- Hex-only fallback (no bit definitions available) -->
+                          {#if cfgRows.length > 0}
+                            <div class="bg-surface-100-900 rounded-lg p-3 space-y-2 flex-1 min-w-[240px]">
+                              <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">Fuses</span>
+                              {#each cfgRows as row}
+                                <div class="flex items-center gap-3">
+                                  <span class="text-xs font-mono font-semibold opacity-70 w-12">{row.schema.name}</span>
+                                  {#if row.value === null}
+                                    <span class="text-xs font-mono px-1 py-0.5 opacity-40 select-none">{"-".repeat(fuseHexDigits())}</span>
+                                  {:else}
+                                    <input
+                                      type="text"
+                                      class="input text-xs font-mono px-1 py-0.5"
+                                      style:width={fuseInputWidth()}
+                                      value={formatFuseHex(row.value)}
+                                      onchange={(e) => {
+                                        const v = parseInt(e.currentTarget.value, 16);
+                                        if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setCfgValue(row.index, v);
+                                      }}
+                                    />
+                                  {/if}
+                                  <span class="flex items-center gap-2 text-xs flex-1">
+                                    <span class={isDangerousFuse(row.schema.name) ? "text-red-500 font-semibold" : ""}>{row.schema.display_name}</span>
+                                    {#if isDangerousFuse(row.schema.name)}<span class="text-red-500 text-[10px]" title="Dangerous — may disable programming access">!</span>{/if}
+                                  </span>
+                                </div>
+                              {/each}
+                            </div>
+                          {/if}
+                          {#if lockRows.length > 0}
+                            <div class="bg-surface-100-900 rounded-lg p-3 space-y-2 flex-1 min-w-[240px]">
+                              <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">Lock Bits</span>
+                              {#each lockRows as row}
+                                <div class="flex items-center gap-3">
+                                  <span class="text-xs font-mono font-semibold opacity-70 w-12">{row.schema.name}</span>
+                                  {#if row.value === null}
+                                    <span class="text-xs font-mono px-1 py-0.5 opacity-40 select-none">{"-".repeat(fuseHexDigits())}</span>
+                                  {:else}
+                                    <input
+                                      type="text"
+                                      class="input text-xs font-mono px-1 py-0.5"
+                                      style:width={fuseInputWidth()}
+                                      value={formatFuseHex(row.value)}
+                                      onchange={(e) => {
+                                        const v = parseInt(e.currentTarget.value, 16);
+                                        if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setLockValue(row.index, v);
+                                      }}
+                                    />
+                                  {/if}
+                                  <span class="flex items-center gap-2 text-xs flex-1">
+                                    <span>{row.schema.display_name}</span>
+                                  </span>
+                                </div>
+                              {/each}
+                            </div>
+                          {/if}
+                        {/if}
+                      </div>
+                      {/key}
+                    </div>
+                  {/if}
+                </div>
+                {#if (configData?.user_fuses.length ?? 0) > 0}
+                  <div class="bg-surface-100-900 rounded-lg p-3 space-y-2">
+                    <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">User/ID Fuses</span>
+                    <div class="text-xs font-mono opacity-70">{configData?.user_fuses.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ')}</div>
+                  </div>
+                {/if}
+                {#if (configData?.calibration.length ?? 0) > 0}
+                  <div class="bg-surface-100-900 rounded-lg p-3 space-y-2">
+                    <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">Calibration Bytes</span>
+                    <div class="text-xs font-mono opacity-70">{configData?.calibration.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ')}</div>
+                  </div>
+                {/if}
+              </div>
+              <!-- Fixed footer — the action buttons never scroll out of
+                   reach. Read is the quiet truth-refresh; Write carries
+                   the danger styling because it is the consequential act. -->
+              {#if configData !== null}
+                <div class="shrink-0 border-t border-surface-200-800 px-3 py-2 flex gap-2">
+                  <button
+                    class="btn preset-tonal text-sm px-3 py-2 flex-1 font-semibold"
+                    onclick={doReadConfig}
+                    disabled={$isRunning || !$isConnected}
+                    title={!$isConnected ? "No programmer connected" : "Re-read all fuse and lock values from the chip"}
+                  >
+                    Read Config from Chip
+                  </button>
+                  <button
+                    class="btn preset-tonal-error text-sm px-3 py-2 flex-1 font-semibold"
+                    onclick={writeAllFuses}
+                    disabled={cfgWriteGate === "disabled-clean" || $isRunning}
+                    title={cfgWriteGate === "disabled-clean"
+                      ? "No changes to write — working values match the chip"
+                      : cfgWriteGate === "strong-confirm"
+                        ? "Write without a chip read — unconditional overwrite of unknown configuration"
+                        : "Write working values to the chip"}
+                  >
+                    Write Config to Chip
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {:else if isSpiNor}
+            <div class="card preset-filled-surface-100-900 border border-surface-200-800 h-full overflow-y-auto p-3">
+              <!-- 25-series SPI NOR: status register panel (no MCU fuses) -->
+              <div class="col-span-2 space-y-3">
+                <div class="bg-surface-100-900 rounded-lg p-3 space-y-3">
+                  <div class="flex items-center gap-2">
+                    <span class="uppercase tracking-wider text-sm font-semibold opacity-70">SPI Status Register</span>
+                    <button
+                      class="opacity-50 hover:opacity-100 transition-opacity p-1 rounded border border-transparent hover:border-surface-200-800 shrink-0"
+                      onclick={() => showSpiSrHelp = true}
+                      title="Status register help"
+                      aria-label="Status register help"
+                    >
+                      <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                      </svg>
+                    </button>
+                    <div class="flex-1"></div>
+                    <span class="text-xs font-mono opacity-50">SR:</span>
+                    <input
+                      type="text"
+                      class="input text-xs font-mono px-1 py-0.5 w-14 text-center"
+                      value={spiStatus === null ? "" : srHex()}
+                      placeholder="--"
+                      onchange={(e) => {
+                        const v = parseInt(e.currentTarget.value, 16);
+                        if (!isNaN(v) && v >= 0 && v <= 0xff) spiStatus = v;
+                      }}
+                      onclick={(e) => e.stopPropagation()}
+                      maxlength={2}
+                    />
+                    <button
+                      class="btn preset-tonal text-xs px-2.5 py-1 disabled:opacity-40"
+                      onclick={readSpiStatus}
+                      disabled={$isRunning || !$isConnected}
+                    >
+                      Read
+                    </button>
+                    <button
+                      class="btn preset-tonal text-xs px-2.5 py-1 disabled:opacity-40"
+                      onclick={writeSpiStatus}
+                      disabled={$isRunning || !$isConnected || spiStatus === null}
+                    >
+                      Write
+                    </button>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    {#each SR_BITS as bit}
+                      <label
+                        class="flex items-center gap-1 text-xs font-mono"
+                        class:opacity-40={bit.ro}
+                        title={bit.ro ? `${bit.name} — driven by the chip, read-only` : undefined}
+                      >
+                        <input
+                          type="checkbox"
+                          class="checkbox"
+                          disabled={bit.ro || spiStatus === null}
+                          checked={spiStatus !== null && (spiStatus & (1 << bit.bit)) !== 0}
+                          onchange={(e) => toggleSrBit(bit.bit, e.currentTarget.checked)}
+                        />
+                        {bit.name}{bit.ro ? " (RO)" : ""}
+                      </label>
+                    {/each}
+                  </div>
+                  <p class="text-xs opacity-60">
+                    Block-protect (BP) and SRP bits are non-volatile — they persist across power cycles.
+                    WEL/WIP are driven by the chip. Bit names follow the common SR1 layout; extended parts
+                    (e.g. MX25L8006E, BP0–BP3 in bits 2–5) differ — check the datasheet.
+                  </p>
+                </div>
+              </div>
+            </div>
+          {:else}
+            <div class="card preset-filled-surface-100-900 border border-surface-200-800 h-full flex items-center justify-center">
+              <p class="text-sm opacity-50">No configuration data for this device.</p>
+            </div>
+          {/if}
+        {:else if $activeOperation === "logic_test"}
           {#if !$selectedDevice || $selectedDevice.chip_type !== "Logic"}
             <!-- "Select a logic IC" mode: results table always visible -->
             {#if $identifyResults && $identifyResults.length > 0}

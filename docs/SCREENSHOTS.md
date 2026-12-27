@@ -150,14 +150,19 @@ Window title bar in frame (do NOT crop). Version badge reads current.
 ### `minipro_rs_cnf_lt.png` (851×631)
 
 GUI Config panel crop, light theme. Select `ATTINY85V@DIP8`, open Config,
-then click the read-config-from-chip button and let the read complete before
-capturing — since the provenance rework the panel opens as a pure reference
-(`--` values, no inputs at all), and the read is what enters edit mode with
-live chip values measured against the chip-read baseline; a capture without
-it shows the reference state instead of live chip values.
-Fuse values vary with the chip's programming history — the continuity anchor
-is the flash CRC, not fuse values. The crop spans the Operations bar through
-the fuse panels — no app header in frame. Region capture, no processing crop.
+expand the CONFIG section, then click Read Config from Chip and let the
+read complete before capturing — since the provenance rework the panel
+opens as a pure reference (`--` values, no inputs at all), and the read is
+what enters edit mode with live chip values measured against the chip-read
+baseline; a capture without it shows the reference state instead of live
+chip values. The config editor lives in the lower operation-scoped surface
+in a fixed/scroll/fixed composition: provenance banner pinned at top
+("Values from the chip." post-read), decoder cards in the scroll region,
+and the Read/Write footer pinned at bottom. The crop spans the whole
+config card — banner through footer — no app header, no operations strip
+in frame. Fuse values vary with the chip's programming history — the
+continuity anchor is the flash CRC, not fuse values. Region capture, no
+processing crop.
 
 ### `minipro_rs_tui.png` (1115×587)
 
