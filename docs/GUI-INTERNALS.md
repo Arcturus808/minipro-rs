@@ -1482,7 +1482,16 @@ unrealized intent rather than unknown state, and the surviving working
 image's diff then shows precisely what didn't take (the modal lists the
 bits as `byte · field: written X, reads Y` lines via
 `buildMismatchReport`, with the chip-erase hint when lock bits are
-involved). Invalidation is reserved for mechanical failure where no
+involved — or when a PIC code-protection bit (CP/CPD/CPn, name-keyed)
+refused the unprogramming direction: those bits share the lock-bit
+one-way-until-erase semantics validated in the extended PIC pass, so
+the same erase-then-rewrite advice applies. The keying is
+direction-gated (written 1, reads 0) because only the unprogramming
+failure is erase-recoverable — a protection bit that never programmed
+is worn-cell/contact territory the generic copy covers. The AVR
+lock-bit keying is deliberately not direction-gated: it is keyed on
+lock-section membership exactly as hardware-validated, and programming
+never fails on healthy silicon). Invalidation is reserved for mechanical failure where no
 trustworthy bytes exist. Errors that provably predate the write — the
 pin-contact gate's `aborted (` marker and the backend's `pre-write:`
 message prefix — spare the baseline: the write never started, the chip
