@@ -209,7 +209,7 @@ pub fn run() {
             commands::do_pin_test,
             commands::get_dynamic_window_size,
             commands::read_fuses,
-            commands::write_fuses,
+            commands::write_fuses_verified,
             commands::check_lock_protection,
             commands::spi_status_read,
             commands::spi_status_write,

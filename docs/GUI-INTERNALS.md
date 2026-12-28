@@ -1338,13 +1338,9 @@ is the last thing read. Locked chips prove the no-read write path must
 exist; the gradient teaches the safe workflow instead of forbidding the
 legitimate one.
 
-**INTERIM Phase 1a limitation:** write success sets baseline provenance
-`chip` from the *written* bytes without read-back verification — the
-pre-rework behavior, kept because strict verification false-fails on
-reserved bits that do not read back cleanly until per-family readback
-semantics are validated. Phase 2 replaces this with the write+verify
-compound operation; never treat the post-write baseline as verified truth
-in new code, and never update it optimistically mid-write.
+**Baseline truth discipline:** the post-write baseline is built only from
+verified read-back bytes (Phase 2 compound write below) — never intended
+bytes, never optimistic mid-write updates.
 
 **Operational lifecycle** (write-in-progress, write-failure) is not part of
 this state machine — it belongs to the global operation stores. The panel
@@ -1444,6 +1440,104 @@ selection change entirely. `reloadDatabase` deliberately bypasses the
 guard: a database swap reinitializes everything regardless. The reset
 itself still happens in the post-change `$effect.pre`; the guard works
 by vetoing the change before it happens, not by intercepting the reset.
+
+### Phase 2: pre-write verification — the compound write operation
+
+**A config write is a compound hardware operation, not a write call.** The
+backend `write_fuses_verified` (core `operations.rs`, Tauri command of the
+same name) performs — inside ONE transaction, one programming-mode entry,
+one pin-check gate: fresh pre-write read → drift comparison against the
+panel baseline → write → post-write read → verification over implemented
+bits. The plain unverified `write_fuses` Tauri command was deleted when
+this landed: a verification bypass must not exist in the GUI binary (the
+CLI keeps the core `write_fuses` — scripting is a different contract).
+
+**Drift detection aborts before anything is written.** The pre-write read
+is compared name-keyed and exactly against the baseline the frontend
+passes (null baseline — the strong-form no-baseline write — skips the
+check by construction; verification never skips). Drift means the chip
+was swapped, erased, or written outside the panel: the write aborts, the
+fresh read returns to the frontend, and the resolution modal offers
+replace/keep/discard. Discard cannot resurrect the old baseline — drift
+is *proof* those bytes are no longer chip truth — so it invalidates
+instead (`resolveDriftChoice`, vitest-pinned). Escape and backdrop-click
+map to discard: uncertain dismissal degrades to the strongest protection.
+Keep is not a compromise but the correct workflow: baseline becomes
+current chip truth, working stays user intent, and the write can be
+retried with the diff showing exactly what it would change.
+
+**Verification compares implemented bits only.** `fuse_verify_diff` masks
+the written/readback XOR with the database element mask: out-of-mask bits
+are not user intent and reserved bits legitimately don't round-trip — but
+an implemented bit that doesn't read back as written is a true failure
+(one-way lock bits, protected bits, worn cells) and must surface. Byte
+mechanics are pure functions cargo-tested in `operations.rs`
+(`merge_fuse_write_value`, `fuse_baseline_match`, `fuse_verify_diff`).
+
+**Baseline transitions consume verified bytes only.** `written` → the
+post-write readback becomes the baseline. `mismatch` — the write completed
+mechanically but implemented bits didn't take — the readback STILL
+becomes the baseline: it is exact verified chip truth, the failure being
+unrealized intent rather than unknown state, and the surviving working
+image's diff then shows precisely what didn't take (the modal lists the
+bits as `byte · field: written X, reads Y` lines via
+`buildMismatchReport`, with the chip-erase hint when lock bits are
+involved). Invalidation is reserved for mechanical failure where no
+trustworthy bytes exist. Errors that provably predate the write — the
+pin-contact gate's `aborted (` marker and the backend's `pre-write:`
+message prefix — spare the baseline: the write never started, the chip
+is whatever it was. This is a refinement of the spec's blanket
+"failure invalidates": the principle (baseline = verified knowledge of
+chip truth) is served better by classifying failures than by uniformly
+destroying confidence.
+
+**RMW sourcing is about out-of-mask bits, not user intent — a distinction
+the spec's bit-merging ban requires.** Database masks are sometimes
+narrower than hardware reality (avr_6's lock mask 0x0003 excludes the BLB
+bits the silicon implements; fill-1s writes would clobber bootloader
+protection the user never saw). `merge_fuse_write_value` therefore always
+takes implemented-mask bits from the working image wholesale — the
+spec's rejection of bit-merging writes stands untouched — and sources
+OUT-OF-MASK bits from the fresh pre-write read when the family is
+validated (`rmw_sourcing_enabled`), falling back to upstream fill-1s
+otherwise.
+
+**Enablement status: AVR enabled, everything else gated.** The enablement
+criterion is empirical read stability — out-of-mask bits must read
+deterministically, or RMW would write noise into unknown territory.
+Validated on real hardware (T48 + ATtiny85V, avr_6 config): repeated raw
+section reads were bit-identical across independent transactions, the
+same-transaction post-write readback reflected newly written fuse values
+(answering the open design question affirmatively for the T48), reserved
+extended-fuse bits read as 1, and lock-bit one-wayness behaved exactly as
+documented — a programmed LB0 verified clean on the way in, refused the
+unprogramming write (producing the write-incomplete report), and cleared
+only via chip erase. The AVR fuse read/write protocol path is
+byte-identical across all `avr_*` configs (element counts/sizes only
+differ), so the validation covers the family; PIC and at89 remain on
+fill-1s pending their own hardware passes. The validation tool is
+`crates/minipro-core/examples/fuse_probe.rs` — raw section reads/writes
+with no normalization — and the validation matrix lives in the ROADMAP
+Phase 2 verification spec: write-then-verify, drift (erase behind the
+baseline), mismatch + erase recovery.
+
+**Erase is a config-affecting operation the panel does not track — by
+design, with the drift check as the safety net.** Chip erase clears lock
+bits (and wipes flash) but never touches fuses, so a panel baseline with
+programmed lock bits goes silently stale across an erase. The pre-write
+drift comparison catches this at the next write attempt (validated: the
+write aborted with the correct one-bit count before anything was
+written). Proactive invalidation on erase was considered and deferred —
+the reactive net is exact, and erase is outside the config operation
+lifecycle.
+
+**Raw vs normalized bytes.** The display read path normalizes
+(`value | !mask` — out-of-mask bits forced to 1), so baseline bytes carry
+no out-of-mask information; RMW sourcing therefore uses raw section bytes
+captured inside the transaction (`read_fuse_raw_sections`, shared by both
+the plain read and the compound operation), never the normalized rows.
+Verification-critical reads are length-checked — an empty cfg section is
+an error, not a silent all-1s fiction — unlike the lenient display read.
 
 ### Fuse bit decoder
 

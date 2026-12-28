@@ -8,6 +8,8 @@ import {
   mergeReadIntoSchemaOrder,
   diffConfigImages,
   buildWriteReview,
+  buildMismatchReport,
+  resolveDriftChoice,
   isDangerousBit,
   dangerRecoveryText,
   NO_BASELINE,
@@ -419,5 +421,152 @@ describe("buildWriteReview", () => {
       fieldName: "LB0",
       byteIndex: 0,
     });
+  });
+});
+
+// ── buildMismatchReport (Phase 2) ─────────────────────────────────────────
+
+describe("buildMismatchReport", () => {
+  const schema = {
+    fuses: [
+      { name: "lfuse", default_value: 0x62 },
+      { name: "hfuse", default_value: 0xdf },
+    ],
+    locks: [{ name: "lock", default_value: 0xff }],
+  };
+  const defs: import("./stores/device").FuseConfigDef = {
+    fuse_bytes: [
+      {
+        name: "low",
+        width: 8,
+        fields: [{ name: "SUT0", description: "Start-up time bit 0", bit: 4 }],
+      },
+      {
+        name: "high",
+        width: 8,
+        fields: [{ name: "RSTDISBL", description: "External reset disable", bit: 7 }],
+      },
+    ],
+    lock_bytes: [
+      {
+        name: "lock",
+        width: 8,
+        fields: [{ name: "LB0", description: "Lock bit 0", bit: 0 }],
+      },
+    ],
+  };
+
+  it("expands the bit diff mask into per-bit lines with field names", () => {
+    // lfuse bit 4 failed: written 1 read back 0. written byte has bit4 set,
+    // readback doesn't.
+    const report = buildMismatchReport(
+      [{ name: "lfuse", written: 0xff, readback: 0xef, bits: 0x10 }],
+      schema,
+      defs,
+      true,
+    );
+    expect(report.totalBits).toBe(1);
+    expect(report.lines[0]).toMatchObject({
+      section: "fuse",
+      byteIndex: 0,
+      bit: 4,
+      fieldName: "SUT0",
+    });
+    // inverted (AVR): bit written 1 = Unprogrammed intent, reads 0 = Programmed
+    expect(report.lines[0].intendedLabel).toBe("Unprogrammed");
+    expect(report.lines[0].actualLabel).toBe("Programmed");
+  });
+
+  it("lock-section failures set involvesLockBits — the erase hint trigger", () => {
+    const report = buildMismatchReport(
+      [{ name: "lock", written: 0xff, readback: 0xfe, bits: 0x01 }],
+      schema,
+      defs,
+      true,
+    );
+    expect(report.involvesLockBits).toBe(true);
+    expect(report.lines[0]).toMatchObject({ section: "lock", fieldName: "LB0" });
+  });
+
+  it("fuse-only failures do not set involvesLockBits", () => {
+    const report = buildMismatchReport(
+      [{ name: "hfuse", written: 0xff, readback: 0x7f, bits: 0x80 }],
+      schema,
+      defs,
+      true,
+    );
+    expect(report.involvesLockBits).toBe(false);
+    expect(report.lines[0]).toMatchObject({ bit: 7, fieldName: "RSTDISBL" });
+  });
+
+  it("multiple failing bits in one byte expand to multiple lines", () => {
+    const report = buildMismatchReport(
+      [{ name: "lfuse", written: 0xff, readback: 0x00, bits: 0x11 }],
+      schema,
+      defs,
+      true,
+    );
+    expect(report.totalBits).toBe(2);
+    expect(report.lines.map((l) => l.bit)).toEqual([0, 4]);
+  });
+
+  it("bits outside the diff mask are never reported", () => {
+    // written and readback differ at bit 1 as well, but the backend's
+    // implemented-bit mask says only bit 4 — bit 1 is out-of-mask noise.
+    const report = buildMismatchReport(
+      [{ name: "lfuse", written: 0xff, readback: 0xed, bits: 0x10 }],
+      schema,
+      defs,
+      true,
+    );
+    expect(report.totalBits).toBe(1);
+    expect(report.lines[0].bit).toBe(4);
+  });
+
+  it("unresolvable byte names skip defensively rather than throwing", () => {
+    const report = buildMismatchReport(
+      [{ name: "nonexistent", written: 0xff, readback: 0x00, bits: 0xff }],
+      schema,
+      defs,
+      true,
+    );
+    expect(report.totalBits).toBe(0);
+  });
+
+  it("non-inverted labels are plain 1/0", () => {
+    const report = buildMismatchReport(
+      [{ name: "lfuse", written: 0xff, readback: 0xef, bits: 0x10 }],
+      schema,
+      defs,
+      false,
+    );
+    expect(report.lines[0].intendedLabel).toBe("1");
+    expect(report.lines[0].actualLabel).toBe("0");
+  });
+});
+
+// ── resolveDriftChoice (Phase 2) ──────────────────────────────────────────
+
+describe("resolveDriftChoice", () => {
+  const fresh = image([0xaa, 0xbb, 0xcc], [0xdd]);
+
+  it("replace adopts the fresh read as baseline and replaces working", () => {
+    const effect = resolveDriftChoice("replace", fresh);
+    expect(effect.baseline).toEqual({ provenance: "chip", data: fresh });
+    expect(effect.replaceWorking).toBe(true);
+  });
+
+  it("keep adopts the fresh read as baseline but preserves working", () => {
+    const effect = resolveDriftChoice("keep", fresh);
+    expect(effect.baseline).toEqual({ provenance: "chip", data: fresh });
+    expect(effect.replaceWorking).toBe(false);
+  });
+
+  it("discard invalidates the baseline — proven-stale bytes must not survive", () => {
+    // The old baseline is known-false by the drift proof itself; discarding
+    // the fresh read cannot resurrect it. Invalidated, never the stale data.
+    const effect = resolveDriftChoice("discard", fresh);
+    expect(effect.baseline).toEqual({ provenance: "invalidated" });
+    expect(effect.replaceWorking).toBe(false);
   });
 });

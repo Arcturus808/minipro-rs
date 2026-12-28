@@ -1410,6 +1410,131 @@ fn config_rows(
 mod tests {
     use super::*;
 
+    fn fv(name: &str, value: u16) -> FuseValue {
+        FuseValue {
+            name: name.to_string(),
+            value,
+        }
+    }
+
+    // ── merge_fuse_write_value ───────────────────────────────────────────
+
+    #[test]
+    fn test_merge_fallback_fills_outside_bits_with_ones() {
+        // avr_6 efuse: mask 0x01. User writes bit0 = 0 (programmed).
+        // Without RMW the out-of-mask bits fill with 1s — upstream behavior.
+        let v = merge_fuse_write_value(0x00, 0x3c, 0x01, 1, 0xff, false);
+        assert_eq!(v, 0xfe);
+    }
+
+    #[test]
+    fn test_merge_rmw_sources_outside_bits_from_pre_read() {
+        // Same element with RMW: out-of-mask bits come from the pre-read
+        // raw state — here the chip physically reads 0x3c (bits 2-5 low,
+        // e.g. BLB bits the database mask doesn't know about). Those bits
+        // must be preserved, not forced to 1.
+        let v = merge_fuse_write_value(0x00, 0x3c, 0x01, 1, 0xff, true);
+        assert_eq!(v, 0x3c & !0x01u16); // bit0 from intent (0), rest from chip
+        assert_eq!(v & 0x01, 0x00); // implemented bit is user intent
+    }
+
+    #[test]
+    fn test_merge_implemented_bits_always_user_intent() {
+        // Even with RMW on, implemented bits come from the user value
+        // wholesale — no bit-merging of intent, per the spec's rejection
+        // of RMW write composition for schema bits.
+        let v = merge_fuse_write_value(0x01, 0x00, 0x01, 1, 0xff, true);
+        assert_eq!(v & 0x01, 0x01);
+    }
+
+    #[test]
+    fn test_merge_width_constrained_for_byte_elements() {
+        // !mask in u16 is 0xffxx — byte elements must constrain to 0xff.
+        let v = merge_fuse_write_value(0x62, 0xff, 0xff, 1, 0xff, false);
+        assert_eq!(v, 0x62);
+        assert!(v <= 0xff);
+    }
+
+    #[test]
+    fn test_merge_compare_mask_constrains_wide_elements() {
+        // PIC 14-bit: compare_mask 0x3fff constrains a 2-byte element.
+        let v = merge_fuse_write_value(0xffff, 0xffff, 0x3fff, 2, 0x3fff, false);
+        assert!(v <= 0x3fff);
+    }
+
+    // ── rmw_sourcing_enabled ─────────────────────────────────────────────
+
+    #[test]
+    fn test_rmw_enabled_for_avr_family() {
+        // Validated on hardware (T48 + ATtiny85V / avr_6): deterministic
+        // out-of-mask reads, same-transaction readback reflects writes.
+        assert!(rmw_sourcing_enabled("avr_6"));
+        assert!(rmw_sourcing_enabled("avr_11"));
+    }
+
+    #[test]
+    fn test_rmw_disabled_for_unvalidated_families() {
+        // PIC and at89 keep fill-1s until their own readback validation.
+        assert!(!rmw_sourcing_enabled("pic_13"));
+        assert!(!rmw_sourcing_enabled("pic_11"));
+        assert!(!rmw_sourcing_enabled("at89_1"));
+        assert!(!rmw_sourcing_enabled(""));
+    }
+
+    // ── fuse_baseline_match ──────────────────────────────────────────────
+
+    #[test]
+    fn test_baseline_match_exact() {
+        let baseline = [fv("lfuse", 0x62), fv("hfuse", 0x9f)];
+        let actual = [fv("lfuse", 0x62), fv("hfuse", 0x9f), fv("user_id0", 0xaa)];
+        assert!(fuse_baseline_match(&baseline, &actual));
+    }
+
+    #[test]
+    fn test_baseline_match_order_independent() {
+        let baseline = [fv("lfuse", 0x62), fv("hfuse", 0x9f)];
+        let actual = [fv("hfuse", 0x9f), fv("lfuse", 0x62)];
+        assert!(fuse_baseline_match(&baseline, &actual));
+    }
+
+    #[test]
+    fn test_baseline_match_detects_drift() {
+        let baseline = [fv("lfuse", 0x62)];
+        let actual = [fv("lfuse", 0xe2)];
+        assert!(!fuse_baseline_match(&baseline, &actual));
+    }
+
+    #[test]
+    fn test_baseline_match_missing_name_is_drift() {
+        // Safe direction: a baseline name absent from the read is drift,
+        // never a silent pass.
+        let baseline = [fv("lfuse", 0x62), fv("hfuse", 0x9f)];
+        let actual = [fv("lfuse", 0x62)];
+        assert!(!fuse_baseline_match(&baseline, &actual));
+    }
+
+    // ── fuse_verify_diff ─────────────────────────────────────────────────
+
+    #[test]
+    fn test_verify_diff_ignores_outside_mask_bits() {
+        // Reserved bits that don't round-trip must not fail verification —
+        // written 1 read back 0 outside the implemented mask is invisible.
+        assert_eq!(fuse_verify_diff(0xff, 0x01, 0x01), 0);
+    }
+
+    #[test]
+    fn test_verify_diff_catches_implemented_bits() {
+        assert_eq!(fuse_verify_diff(0xff, 0xfe, 0x01), 0x01);
+        // One-way lock bit: written 1 (erase intent) read back 0 — a real
+        // failure the user must see.
+        assert_eq!(fuse_verify_diff(0x03, 0x02, 0x03), 0x01);
+    }
+
+    #[test]
+    fn test_verify_diff_clean_write() {
+        assert_eq!(fuse_verify_diff(0x62, 0x62, 0xff), 0);
+    }
+
     fn uid_test_device(data_org: DataOrg) -> Device {
         let mut device = Device::default();
         device.flags.data_org = data_org;
@@ -1939,10 +2064,6 @@ pub fn read_fuses(handle: &mut MiniproHandle) -> Result<Vec<FuseValue>> {
         _ => return Err(MiniproError::UnsupportedOperation),
     };
 
-    let element_size = fuse_element_size(&config.name);
-    let fuse_count = config.fuses.len();
-    let lock_count = config.locks.len();
-
     // User-ID section — TL866A/CS firmware hangs on the MP_FUSE_USER
     // request, so those models omit the section entirely (KNOWN-BUGS).
     let uid_rows = if matches!(
@@ -1953,16 +2074,49 @@ pub fn read_fuses(handle: &mut MiniproHandle) -> Result<Vec<FuseValue>> {
     } else {
         config.num_uids as usize
     };
-    let uid_item = uid_element_size(&device);
 
-    let device_ref = &device;
+    let (cfg_bytes, uid_bytes, lock_bytes) = read_fuse_raw_sections(handle, &device, &config)?;
+
+    Ok(config_rows(
+        &config,
+        &device,
+        &cfg_bytes,
+        uid_rows,
+        &uid_bytes,
+        &lock_bytes,
+    ))
+}
+
+/// Capture the raw fuse-section bytes for a device inside an open
+/// transaction: `(cfg_bytes, uid_bytes, lock_bytes)` exactly as the firmware
+/// returned them — no normalization. Read errors degrade to empty vectors
+/// (the historical lenient read behavior); callers on verification-critical
+/// paths must length-check the result themselves.
+fn read_fuse_raw_sections(
+    handle: &mut MiniproHandle,
+    device: &Device,
+    config: &crate::device::FuseConfig,
+) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let element_size = fuse_element_size(&config.name);
+    let fuse_count = config.fuses.len();
+    let lock_count = config.locks.len();
+    let uid_rows = if matches!(
+        handle.info.model,
+        ProgrammerModel::Tl866a | ProgrammerModel::Tl866cs
+    ) {
+        0
+    } else {
+        config.num_uids as usize
+    };
+    let uid_item = uid_element_size(device);
+
     // Read CFG fuses — request fuse_count * element_size bytes so the
     // firmware returns the full 12/14/16-bit PIC config words.
     let cfg_bytes = handle
         .protocol
         .read_fuses(
             &handle.usb,
-            device_ref,
+            device,
             MP_FUSE_CFG,
             fuse_count * element_size,
             fuse_count as u8,
@@ -1973,13 +2127,7 @@ pub fn read_fuses(handle: &mut MiniproHandle) -> Result<Vec<FuseValue>> {
     let uid_bytes = if uid_rows > 0 {
         handle
             .protocol
-            .read_fuses(
-                &handle.usb,
-                device_ref,
-                MP_FUSE_USER,
-                uid_rows * uid_item,
-                0,
-            )
+            .read_fuses(&handle.usb, device, MP_FUSE_USER, uid_rows * uid_item, 0)
             .unwrap_or_default()
     } else {
         vec![]
@@ -1993,7 +2141,7 @@ pub fn read_fuses(handle: &mut MiniproHandle) -> Result<Vec<FuseValue>> {
             .protocol
             .read_fuses(
                 &handle.usb,
-                device_ref,
+                device,
                 MP_FUSE_LOCK,
                 lock_count * element_size,
                 element_size as u8,
@@ -2003,14 +2151,7 @@ pub fn read_fuses(handle: &mut MiniproHandle) -> Result<Vec<FuseValue>> {
         vec![]
     };
 
-    Ok(config_rows(
-        &config,
-        &device,
-        &cfg_bytes,
-        uid_rows,
-        &uid_bytes,
-        &lock_bytes,
-    ))
+    Ok((cfg_bytes, uid_bytes, lock_bytes))
 }
 
 /// Write fuse values to the chip.
@@ -2031,7 +2172,6 @@ pub fn write_fuses(handle: &mut MiniproHandle, values: &[FuseValue]) -> Result<(
     };
 
     let element_size = fuse_element_size(&config.name);
-    let fuse_count = config.fuses.len();
 
     // Normalize fuse values before packing, matching upstream C minipro:
     //   value |= ~mask;           // fill unused bits with 1s
@@ -2048,16 +2188,40 @@ pub fn write_fuses(handle: &mut MiniproHandle, values: &[FuseValue]) -> Result<(
         v
     };
 
-    // Pack each fuse value as 1 or 2 little-endian bytes.
-    let cfg_data: Vec<u8> = config
+    let cfg_final: Vec<u16> = config
         .fuses
         .iter()
-        .map(|f| {
-            fuse_lookup(values, &f.name)
-                .map(|v| pack_fuse_element(normalize_write(f, v), element_size))
-        })
-        .collect::<Result<Vec<Vec<u8>>>>()?
-        .concat();
+        .map(|f| fuse_lookup(values, &f.name).map(|v| normalize_write(f, v)))
+        .collect::<Result<Vec<u16>>>()?;
+    let lock_final: Vec<u16> = config
+        .locks
+        .iter()
+        .map(|f| fuse_lookup(values, &f.name).map(|v| normalize_write(f, v)))
+        .collect::<Result<Vec<u16>>>()?;
+
+    write_fuse_sections(handle, &device, &config, &cfg_final, &lock_final, values)
+}
+
+/// Write the cfg/lock fuse sections from FINAL element values — no
+/// normalization happens here; callers own value construction. The
+/// optional user-id section is packed from `values` with the historical
+/// semantics (absent user_idN names skip the section entirely).
+fn write_fuse_sections(
+    handle: &mut MiniproHandle,
+    device: &Device,
+    config: &crate::device::FuseConfig,
+    cfg_final: &[u16],
+    lock_final: &[u16],
+    values: &[FuseValue],
+) -> Result<()> {
+    let element_size = fuse_element_size(&config.name);
+    let fuse_count = config.fuses.len();
+
+    // Pack each fuse value as 1 or 2 little-endian bytes.
+    let cfg_data: Vec<u8> = cfg_final
+        .iter()
+        .flat_map(|&v| pack_fuse_element(v, element_size))
+        .collect();
 
     // Optional user-id section — skipped when the caller supplies no
     // user_idN entries. TL866A/CS firmware hangs on MP_FUSE_USER, so
@@ -2072,26 +2236,19 @@ pub fn write_fuses(handle: &mut MiniproHandle, values: &[FuseValue]) -> Result<(
         }
         None
     } else {
-        pack_uid_values(&device, config.num_uids as usize, values)?
+        pack_uid_values(device, config.num_uids as usize, values)?
     };
-    let uid_item = uid_element_size(&device);
+    let uid_item = uid_element_size(device);
 
-    let lock_data: Vec<u8> = config
-        .locks
+    let lock_data: Vec<u8> = lock_final
         .iter()
-        .map(|f| {
-            fuse_lookup(values, &f.name)
-                .map(|v| pack_fuse_element(normalize_write(f, v), element_size))
-        })
-        .collect::<Result<Vec<Vec<u8>>>>()?
-        .concat();
-
-    let device_ref = &device;
+        .flat_map(|&v| pack_fuse_element(v, element_size))
+        .collect();
 
     if !cfg_data.is_empty() {
         handle.protocol.write_fuses(
             &handle.usb,
-            device_ref,
+            device,
             MP_FUSE_CFG,
             cfg_data.len(),
             fuse_count as u8,
@@ -2102,7 +2259,7 @@ pub fn write_fuses(handle: &mut MiniproHandle, values: &[FuseValue]) -> Result<(
         // Upstream passes items_count = item_size for USER writes.
         handle.protocol.write_fuses(
             &handle.usb,
-            device_ref,
+            device,
             MP_FUSE_USER,
             uid.len(),
             uid_item as u8,
@@ -2114,7 +2271,7 @@ pub fn write_fuses(handle: &mut MiniproHandle, values: &[FuseValue]) -> Result<(
         // which is 2 for PIC (matching upstream) and 1 for AVR (avoiding #382).
         handle.protocol.write_fuses(
             &handle.usb,
-            device_ref,
+            device,
             MP_FUSE_LOCK,
             lock_data.len(),
             element_size as u8,
@@ -2122,6 +2279,250 @@ pub fn write_fuses(handle: &mut MiniproHandle, values: &[FuseValue]) -> Result<(
         )?;
     }
     Ok(())
+}
+
+// ── Verified config write (compound operation) ─────────────────────────────
+//
+// The provenance spec's Phase 2: a config write is a compound operation —
+// fresh pre-write read, drift comparison against the panel baseline, write,
+// post-write read, verification over implemented bits. All byte mechanics
+// live here as pure functions so cargo tests pin them; the transaction
+// orchestration is thin.
+
+/// Whether out-of-mask write bits are sourced from the pre-write read for
+/// this config family (read-modify-write sourcing) instead of the historical
+/// fill-1s normalization. Gated per family on empirical readback validation:
+/// database masks are sometimes narrower than hardware reality (e.g. avr_6's
+/// lock mask 0x0003 excludes the BLB bits the silicon implements), and for
+/// validated families preserving the chip's current out-of-mask state is the
+/// conservative write — the user never expressed intent about bits the
+/// schema doesn't expose. Unvalidated families keep fill-1s, matching
+/// upstream avrdude-era practice.
+pub fn rmw_sourcing_enabled(config_name: &str) -> bool {
+    // AVR family: validated on real hardware (T48 + ATtiny85V, avr_6).
+    // Raw out-of-mask bits read deterministically across repeated reads
+    // (4/4 identical), same-transaction readback reflects newly written
+    // fuse state, and lock bits confirmed one-way as documented. The
+    // fuse read/write protocol path is byte-identical across all avr_*
+    // configs — only element counts and sizes differ — so the stability
+    // property validated on avr_6 covers the family. PIC and other
+    // families remain on fill-1s pending their own validation.
+    config_name.starts_with("avr_")
+}
+
+/// Construct the final write value for one fuse element.
+///
+/// Implemented-mask bits always come from `value` (user intent — the
+/// working image is written wholesale; bit-merging of *implemented* bits
+/// is explicitly rejected by the spec). Out-of-mask bits come from the
+/// pre-write read when `rmw` is on (the chip's current actual state), or
+/// are filled with 1s otherwise (upstream normalization). Width is
+/// constrained to the element size and the device compare mask exactly as
+/// the legacy path did.
+pub fn merge_fuse_write_value(
+    value: u16,
+    pre_read_raw: u16,
+    mask: u16,
+    element_size: usize,
+    compare_mask: u16,
+    rmw: bool,
+) -> u16 {
+    let implemented = value & mask;
+    let outside = if rmw { pre_read_raw & !mask } else { !mask };
+    let mut v = implemented | outside;
+    if compare_mask > 0xff {
+        v &= compare_mask;
+    }
+    if element_size == 1 {
+        v &= 0xff;
+    }
+    v
+}
+
+/// Name-keyed exact comparison for drift detection: every baseline entry
+/// must exist in `actual` with an equal value. Asymmetric over baseline
+/// names — the baseline carries exactly the writable image (cfg + lock);
+/// extra rows in `actual` (user-id observations) do not participate.
+/// Missing names or value mismatches mean drift: false-drift is the safe
+/// direction (the write aborts), false-match would write over a changed
+/// chip.
+pub fn fuse_baseline_match(baseline: &[FuseValue], actual: &[FuseValue]) -> bool {
+    baseline
+        .iter()
+        .all(|b| actual.iter().find(|a| a.name == b.name).map(|a| a.value) == Some(b.value))
+}
+
+/// Implemented-bit diff between a written value and its readback — the
+/// verify comparison. Out-of-mask bits are excluded by construction: they
+/// are not user intent, and reserved bits legitimately don't round-trip.
+pub fn fuse_verify_diff(written: u16, readback: u16, mask: u16) -> u16 {
+    (written ^ readback) & mask
+}
+
+/// One fuse element whose implemented bits did not read back as written.
+#[derive(Debug, Clone)]
+pub struct FuseMismatch {
+    /// Element name (e.g. "lfuse", "lock").
+    pub name: String,
+    /// Final value sent to the chip.
+    pub written: u16,
+    /// Raw value read back after the write.
+    pub readback: u16,
+    /// Implemented bits that differ (`fuse_verify_diff` output).
+    pub bits: u16,
+}
+
+/// Outcome of the compound verified write. Byte sets are normalized rows in
+/// the exact shape `read_fuses` returns, so the frontend can adopt them as
+/// baseline through the same path a plain read uses.
+#[derive(Debug)]
+pub enum VerifiedWrite {
+    /// The pre-write read diverges from the baseline — the chip was swapped,
+    /// erased, or written outside the panel. NOTHING was written. Carries
+    /// the fresh pre-write read.
+    Drift(Vec<FuseValue>),
+    /// Written; every implemented bit reads back as written. Carries the
+    /// post-write readback — verified chip truth, the new baseline.
+    Written(Vec<FuseValue>),
+    /// The write completed mechanically but implemented bits did not read
+    /// back as written (one-way lock bits, protected bits, worn cells).
+    /// The readback is still exact verified chip truth — the failure is
+    /// unrealized intent, not unknown state.
+    Mismatch {
+        readback: Vec<FuseValue>,
+        mismatches: Vec<FuseMismatch>,
+    },
+}
+
+/// Compound verified config write: pre-read, drift compare, write,
+/// post-read, verify — all inside the caller's transaction.
+///
+/// `baseline` is the panel's chip-read baseline (cfg + lock rows); `None`
+/// means a no-baseline write (the strong-confirm path) — drift detection
+/// is impossible and skipped by construction. Verification always runs:
+/// even an unconditional overwrite must confirm the chip accepted it.
+///
+/// Unlike the lenient display read, the verification-critical reads are
+/// length-checked: an empty cfg section where the schema declares fuses is
+/// an error, not a silent all-1s fiction.
+pub fn write_fuses_verified(
+    handle: &mut MiniproHandle,
+    values: &[FuseValue],
+    baseline: Option<&[FuseValue]>,
+) -> Result<VerifiedWrite> {
+    use crate::device::ChipConfig;
+
+    let device = handle.device()?.clone();
+    let config = match device.config.as_ref() {
+        Some(ChipConfig::Mcu(fc)) => fc.clone(),
+        _ => return Err(MiniproError::UnsupportedOperation),
+    };
+    let element_size = fuse_element_size(&config.name);
+    let rmw = rmw_sourcing_enabled(&config.name);
+    let uid_rows = if matches!(
+        handle.info.model,
+        ProgrammerModel::Tl866a | ProgrammerModel::Tl866cs
+    ) {
+        0
+    } else {
+        config.num_uids as usize
+    };
+
+    // ── 1. Fresh pre-write read ─────────────────────────────────────────
+    let (pre_cfg, pre_uid, pre_lock) = read_fuse_raw_sections(handle, &device, &config)?;
+    if config.fuses.is_empty() || pre_cfg.len() < config.fuses.len() * element_size {
+        // The "pre-write:" prefix is load-bearing for the GUI: errors
+        // raised before the write reaches the chip must not invalidate the
+        // panel baseline (nothing was written, chip state is still whatever
+        // it was). Post-write failures carry no prefix and do invalidate.
+        return Err(MiniproError::Protocol(
+            "pre-write: config read returned no data — cannot verify a write without reading"
+                .into(),
+        ));
+    }
+    let pre_rows = config_rows(&config, &device, &pre_cfg, uid_rows, &pre_uid, &pre_lock);
+
+    // ── 2. Drift comparison — abort before anything is written ──────────
+    if let Some(base) = baseline {
+        if !fuse_baseline_match(base, &pre_rows) {
+            return Ok(VerifiedWrite::Drift(pre_rows));
+        }
+    }
+
+    // ── 3. Write — merged final values ──────────────────────────────────
+    let merge =
+        |field: &crate::device::FuseField, raw_sections: &[u8], index: usize| -> Result<u16> {
+            let v = fuse_lookup(values, &field.name)?;
+            let pre_raw = parse_fuse_element(raw_sections, index, element_size);
+            Ok(merge_fuse_write_value(
+                v,
+                pre_raw,
+                field.mask,
+                element_size,
+                device.compare_mask,
+                rmw,
+            ))
+        };
+    let cfg_final: Vec<u16> = config
+        .fuses
+        .iter()
+        .enumerate()
+        .map(|(i, f)| merge(f, &pre_cfg, i))
+        .collect::<Result<Vec<u16>>>()?;
+    let lock_final: Vec<u16> = config
+        .locks
+        .iter()
+        .enumerate()
+        .map(|(i, f)| merge(f, &pre_lock, i))
+        .collect::<Result<Vec<u16>>>()?;
+
+    write_fuse_sections(handle, &device, &config, &cfg_final, &lock_final, values)?;
+
+    // ── 4. Post-write read + verification over implemented bits ─────────
+    let (post_cfg, post_uid, post_lock) = read_fuse_raw_sections(handle, &device, &config)?;
+    if post_cfg.len() < config.fuses.len() * element_size {
+        return Err(MiniproError::Protocol(
+            "post-write config read returned no data — chip state unknown".into(),
+        ));
+    }
+    let post_rows = config_rows(&config, &device, &post_cfg, uid_rows, &post_uid, &post_lock);
+
+    let mut mismatches = Vec::new();
+    for (i, f) in config.fuses.iter().enumerate() {
+        let written = cfg_final[i];
+        let readback = parse_fuse_element(&post_cfg, i, element_size);
+        let bits = fuse_verify_diff(written, readback, f.mask);
+        if bits != 0 {
+            mismatches.push(FuseMismatch {
+                name: f.name.clone(),
+                written,
+                readback,
+                bits,
+            });
+        }
+    }
+    for (i, f) in config.locks.iter().enumerate() {
+        let written = lock_final[i];
+        let readback = parse_fuse_element(&post_lock, i, element_size);
+        let bits = fuse_verify_diff(written, readback, f.mask);
+        if bits != 0 {
+            mismatches.push(FuseMismatch {
+                name: f.name.clone(),
+                written,
+                readback,
+                bits,
+            });
+        }
+    }
+
+    if mismatches.is_empty() {
+        Ok(VerifiedWrite::Written(post_rows))
+    } else {
+        Ok(VerifiedWrite::Mismatch {
+            readback: post_rows,
+            mismatches,
+        })
+    }
 }
 
 // ── SPI status register ─────────────────────────────────────────────────────

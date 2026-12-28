@@ -27,7 +27,7 @@
     doChipId,
     doLogicTest,
     readFuses,
-    writeFuses,
+    writeFusesVerified,
     checkLockProtection,
     spiStatusRead,
     spiStatusWrite,
@@ -49,6 +49,9 @@
   import {
     NO_BASELINE,
     writeGate,
+    buildMismatchReport,
+    resolveDriftChoice,
+    type MismatchReport,
     resolveReadArrival,
     seedWorkingFromDefaults,
     mergeReadIntoSchemaOrder,
@@ -132,6 +135,8 @@
   const fuseWriteConfirmBackdrop = backdropDismiss(() => (showFuseWriteConfirm = false));
   const deviceSwitchBackdrop = backdropDismiss(() => resolveDeviceSwitch(false));
   const configReadConflictBackdrop = backdropDismiss(() => resolveConfigReadConflict("cancel"));
+  const driftBackdrop = backdropDismiss(() => resolveDrift("discard"));
+  const mismatchBackdrop = backdropDismiss(() => (showMismatchModal = false));
   const defaultsConfirmBackdrop = backdropDismiss(() => (showDefaultsConfirm = false));
   let configExpanded = $state(false);
   // SPI status register (25-series NOR): null = not read yet this session.
@@ -297,6 +302,18 @@
   // working image is held until the user chooses.
   let showConfigReadConflict = $state(false);
   let pendingConfigRead = $state<ConfigData | null>(null);
+  let showDriftModal = $state(false);
+  let driftFreshRead = $state<ConfigData | null>(null);
+  let showMismatchModal = $state(false);
+  let mismatchReport = $state<MismatchReport | null>(null);
+  // Drift modal: how many bits the chip moved since the panel's baseline —
+  // the precision the user needs to judge whether the swap was a bit or a
+  // wholesale change. driftFreshRead non-null implies the modal is open.
+  let driftBitCount = $derived(
+    driftFreshRead && configBaseline.provenance === "chip"
+      ? diffConfigImages(configBaseline.data, driftFreshRead).count
+      : null,
+  );
   // Load-defaults confirmation: shown only when the working image diverges
   // from the template — i.e. the action would actually destroy user work.
   let showDefaultsConfirm = $state(false);
@@ -310,7 +327,7 @@
 
   // Close help/confirm modals on Escape (global listener — modals don't receive focus on open)
   $effect(() => {
-    if (!showConfigHelp && !showBatchHelp && !showFuseWriteConfirm && !showLogicHelp && !showSpiSrHelp && !showConfigReadConflict && !showDefaultsConfirm && !showDeviceSwitchConfirm) return;
+    if (!showConfigHelp && !showBatchHelp && !showFuseWriteConfirm && !showLogicHelp && !showSpiSrHelp && !showConfigReadConflict && !showDefaultsConfirm && !showDeviceSwitchConfirm && !showDriftModal && !showMismatchModal) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -321,6 +338,8 @@
         showSpiSrHelp = false;
         showDefaultsConfirm = false;
         if (showConfigReadConflict) resolveConfigReadConflict("cancel");
+        if (showDriftModal) resolveDrift("discard");
+        if (showMismatchModal) showMismatchModal = false;
         if (showDeviceSwitchConfirm) resolveDeviceSwitch(false);
       }
     };
@@ -355,6 +374,10 @@
     configBaseline = NO_BASELINE;
     pendingConfigRead = null;
     showConfigReadConflict = false;
+    driftFreshRead = null;
+    showDriftModal = false;
+    mismatchReport = null;
+    showMismatchModal = false;
     // SPI status register is per-chip, not per-device-selection — clear it.
     spiStatus = null;
   });
@@ -777,22 +800,103 @@
     showFuseWriteConfirm = true;
   }
 
+  // Adopt backend config rows as baseline through the same schema-order
+  // merge a plain read uses — the baseline must be indistinguishable from
+  // read-acquired truth regardless of which path delivered it.
+  function adoptRowsAsBaseline(read: ConfigData) {
+    if (!configSchemaMcu) return null;
+    const schemaDefaults = [
+      ...configSchemaMcu.fuses.map((f) => ({ name: f.name, value: f.default_value })),
+      ...configSchemaMcu.locks.map((l) => ({ name: l.name, value: l.default_value })),
+    ];
+    return mergeReadIntoSchemaOrder(configSchemaMcu, read, schemaDefaults);
+  }
+
+  // Phase 2: the write is a compound operation — the backend pre-reads,
+  // drift-compares against the baseline, writes, re-reads, and verifies
+  // inside one transaction. The baseline transitions here are data-derived
+  // from verified bytes only, never intended bytes.
   async function doWriteFuses() {
-    if (!configData) return;
+    if (!configData || !configSchemaMcu) return;
     showFuseWriteConfirm = false;
+    const chipBaseline = configBaseline.provenance === "chip" ? configBaseline.data : null;
     try {
-      await writeFuses(configData.cfg_fuses, configData.lock_bits, icspMode, pinCheck);
-      // INTERIM Phase 1a: baseline adopts the written bytes without read-back
-      // verification (the pre-rework behavior — strict write+verify is Phase 2;
-      // see configState.ts). Never worse than what 0.17.0 shipped.
-      configBaseline = { provenance: "chip", data: configData };
-      logs.info("Config written to chip");
+      const result = await writeFusesVerified(
+        configData.cfg_fuses,
+        configData.lock_bits,
+        chipBaseline
+          ? { cfg: chipBaseline.cfg_fuses, lock: chipBaseline.lock_bits }
+          : null,
+        icspMode,
+        pinCheck,
+      );
+      if (result.outcome === "written" && result.readback) {
+        const adopted = adoptRowsAsBaseline(result.readback);
+        if (adopted) configBaseline = { provenance: "chip", data: adopted };
+        logs.info("Config written to chip — read-back verification passed");
+      } else if (result.outcome === "mismatch" && result.readback) {
+        // The write completed mechanically but some implemented bits didn't
+        // take. The readback is still exact verified chip truth — adopt it
+        // as baseline and let the surviving working image's diff show
+        // precisely what didn't take.
+        const adopted = adoptRowsAsBaseline(result.readback);
+        if (adopted) configBaseline = { provenance: "chip", data: adopted };
+        mismatchReport = buildMismatchReport(
+          result.mismatches,
+          configSchemaMcu,
+          $fuseBitDefs,
+          $selectedDevice?.invert_fuse_bits ?? false,
+        );
+        showMismatchModal = true;
+        logs.warn(`Config write incomplete — ${mismatchReport.totalBits} bit(s) did not take; panel now shows actual chip state`);
+      } else if (result.outcome === "drift" && result.pre_read) {
+        // Drift abort: NOTHING was written. The fresh pre-write read is
+        // chip truth and must be absorbed — the resolution modal decides
+        // what happens to the working image.
+        const fresh = adoptRowsAsBaseline(result.pre_read);
+        if (fresh) {
+          driftFreshRead = fresh;
+          showDriftModal = true;
+          logs.warn("Config write aborted — the chip's configuration has changed since the panel last read it; nothing was written");
+        }
+      }
     } catch (e) {
-      // A failed or interrupted write may leave fuses partially written —
-      // prior knowledge is no longer trustworthy. The working image survives:
-      // user intent must not vaporize when hardware hiccups.
-      configBaseline = { provenance: "invalidated" };
-      logs.error(`Config write failed: ${e} — chip state is now unknown; read the chip before trusting the panel`);
+      // Errors that provably predate the write — the pin-contact gate
+      // abort and the backend's pre-write: prefix — leave the chip
+      // untouched, so baseline confidence survives. Everything else (write
+      // or post-write failure, timeout, USB disaster) may leave fuses
+      // partially written: prior knowledge is no longer trustworthy. The
+      // working image survives either way — user intent must not vaporize
+      // when hardware hiccups.
+      const msg = String(e);
+      if (msg.startsWith("aborted (") || msg.includes("pre-write:")) {
+        logs.error(`Config write did not start: ${msg} — nothing was written`);
+      } else {
+        configBaseline = { provenance: "invalidated" };
+        logs.error(`Config write failed: ${e} — chip state is now unknown; read the chip before trusting the panel`);
+      }
+    }
+  }
+
+  // Drift-absorption resolution. "replace"/"keep" both adopt the fresh read
+  // as baseline (differing only in the working image's fate); "discard"
+  // cannot keep the old baseline — drift is proof those bytes are no longer
+  // chip truth, so the baseline invalidates and the write gate degrades to
+  // the strong form until the chip is re-read.
+  function resolveDrift(choice: "replace" | "keep" | "discard") {
+    const fresh = driftFreshRead;
+    showDriftModal = false;
+    driftFreshRead = null;
+    if (!fresh) return;
+    const effect = resolveDriftChoice(choice, fresh);
+    configBaseline = effect.baseline;
+    if (effect.replaceWorking) {
+      configData = fresh;
+      logs.info("Working values replaced with the chip's current values");
+    } else if (choice === "keep") {
+      logs.info("Chip's current values recorded as baseline; working values kept — review the diff before writing again");
+    } else {
+      logs.info("Fresh read discarded — chip state treated as unknown; read the chip before trusting the panel");
     }
   }
 
@@ -2423,7 +2527,7 @@
           <li>Edit each fuse via its <b>hex input</b> field or by clicking individual <b>bit cells</b> in the decoder grid. Both stay in sync — editing hex updates the bits, and clicking bits updates the hex.</li>
           <li>For <b>AVR</b> chips: programmed = bit is 0 (active-low). The decoder shows "Programmed"/"Unprogrammed" labels.<br>For <b>PIC</b> and others: programmed = bit is 1. The decoder shows raw 1/0 values.</li>
           <li><b>AVR</b> fuse bytes are 8-bit. <b>PIC</b> config words vary by family: 12-bit (baseline PIC10F/PIC12F5/PIC16F), 14-bit (mid-range PIC12F/PIC16F), or 16-bit (PIC18F, packed as high:low byte).</li>
-          <li>Before any read, the panel is a <b>reference</b>: the layout, bit names, and descriptions render with no values — factory defaults appear in tooltips only, never as values.<br><b>Read Config from Chip</b> establishes the chip baseline and enters edit mode. <b>Load factory defaults</b> explicitly seeds the template as working values (the factory-reset workflow).<br><b>Write Config to Chip</b> writes all fuses and lock bits — without a prior read it is an unconditional overwrite and the confirmation says so.</li>
+          <li>Before any read, the panel is a <b>reference</b>: the layout, bit names, and descriptions render with no values — factory defaults appear in tooltips only, never as values.<br><b>Read Config from Chip</b> establishes the chip baseline and enters edit mode. <b>Load factory defaults</b> explicitly seeds the template as working values (the factory-reset workflow).<br><b>Write Config to Chip</b> writes all fuses and lock bits — without a prior read it is an unconditional overwrite and the confirmation says so. Every write first re-reads the chip (aborting if it changed since the baseline) and verifies the result by read-back; the panel only ever trusts verified bytes.</li>
         </ul>
 
         <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px; opacity: 0.8;">Bit-Level Decoder</div>
@@ -2699,6 +2803,81 @@
             onclick={() => resolveConfigReadConflict("replace")}
             title="Discard your working values and adopt the chip's values"
           >Replace with Chip Values</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if showDriftModal}
+    <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
+    <div
+      style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 50; background: rgba(0,0,0,0.4);"
+      onmousedown={driftBackdrop.onmousedown}
+      onmouseup={driftBackdrop.onmouseup}
+    >
+      <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 400px; max-width: 480px;">
+        <div style="font-size: 15px; font-weight: 600; margin-bottom: 14px;">Write Aborted — Chip Has Changed</div>
+        <div style="font-size: 12px; line-height: 1.5; margin-bottom: 10px;">
+          The chip's configuration no longer matches what the panel last read{#if driftBitCount !== null}&nbsp;({driftBitCount} bit{driftBitCount === 1 ? "" : "s"} changed){/if} — <b>nothing was written.</b> The chip may have been swapped, erased, or written outside the panel.
+        </div>
+        <div style="font-size: 12px; line-height: 1.5; margin-bottom: 14px;">
+          The chip's current values have just been read. Choose what happens to them — the write can be retried afterward with correct information.
+        </div>
+        <div style="display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap;">
+          <button
+            style="padding: 6px 12px; border: 1px solid #ccc; background: transparent; border-radius: 4px; cursor: pointer; font-size: 12px;"
+            onclick={() => resolveDrift("discard")}
+            title="Discard the fresh read — chip state becomes unknown and the write gate degrades to the unconditional-overwrite form until the chip is re-read"
+          >Discard Read</button>
+          <button
+            style="padding: 6px 12px; border: none; background: var(--primary-500, #3b82f6); color: white; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 600;"
+            onclick={() => resolveDrift("keep")}
+            title="Keep your working values; the chip's current values become the baseline they are measured against — the diff then shows exactly what the write would change"
+          >Keep Working Values</button>
+          <button
+            style="padding: 6px 12px; border: none; background: #dc2626; color: white; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 600;"
+            onclick={() => resolveDrift("replace")}
+            title="Discard your working values and adopt the chip's current values"
+          >Replace with Chip Values</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if showMismatchModal && mismatchReport}
+    <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
+    <div
+      style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 50; background: rgba(0,0,0,0.4);"
+      onmousedown={mismatchBackdrop.onmousedown}
+      onmouseup={mismatchBackdrop.onmouseup}
+    >
+      <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 400px; max-width: 520px;">
+        <div style="font-size: 15px; font-weight: 600; margin-bottom: 14px;">Write Incomplete — {mismatchReport.totalBits} Bit{mismatchReport.totalBits === 1 ? "" : "s"} Did Not Take</div>
+        <div style="font-size: 12px; line-height: 1.5; margin-bottom: 10px;">
+          The write completed, but read-back verification found these bits in a different state than written:
+        </div>
+        <div style="font-size: 12px; font-family: monospace; margin-bottom: 12px; max-height: 180px; overflow-y: auto; border: 1px solid var(--modal-border-color, #e5e5e5); border-radius: 4px; padding: 8px;">
+          {#each mismatchReport.lines as line}
+            <div style="padding: 2px 0;">
+              <b>{byteDisplayLabel(line.section, line.byteIndex)}</b> · {line.fieldName ?? `bit ${line.bit}`}: written {line.intendedLabel}, reads {line.actualLabel}
+            </div>
+          {/each}
+        </div>
+        <div style="font-size: 12px; line-height: 1.5; margin-bottom: 10px;">
+          {#if mismatchReport.involvesLockBits}
+            Lock bits are one-way: once programmed they clear only by <b>chip erase</b> — erase the chip, then write again.
+          {:else}
+            Common causes: one-way or protected bits, worn memory cells, or unstable contact during the write.
+          {/if}
+        </div>
+        <div style="font-size: 12px; line-height: 1.5; margin-bottom: 14px; opacity: 0.75;">
+          The panel now shows the chip's actual verified state — the remaining difference is exactly what didn't take.
+        </div>
+        <div style="display: flex; gap: 8px; justify-content: flex-end;">
+          <button
+            style="padding: 6px 14px; border: none; background: var(--primary-500, #3b82f6); color: white; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: 600;"
+            onclick={() => (showMismatchModal = false)}
+          >OK</button>
         </div>
       </div>
     </div>
