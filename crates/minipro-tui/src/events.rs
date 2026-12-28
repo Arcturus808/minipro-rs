@@ -122,11 +122,7 @@ pub enum OpOutcome {
         data: Vec<u8>,
     },
     Verified,
-    /// `supported = false` means the device has no electrical erase and
-    /// `erase_chip` was a no-op (UV EPROMs etc.) — worth telling the user.
-    Erased {
-        supported: bool,
-    },
+    Erased,
     Blank,
     NotBlank {
         address: u32,

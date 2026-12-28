@@ -96,11 +96,14 @@ first when `off_protect_before` is set (unconditional on T76, else the
 `device.flags.can_erase`** (UV EPROMs) — each erase is followed by an
 `end`/`begin` transaction reset, which the firmware requires; verify
 unless Skip-verify; `protect_on` when "Re-protect after" is set and the
-chip supports it. Standalone `Erase` also gates on `can_erase` and
-reports `Erased{supported:false}` rather than calling the op.
+chip supports it. Standalone `Erase` also gates on `can_erase`: it is
+rejected with an explanatory error rather than calling the op (and the
+keypress handler blocks it before the confirm dialog entirely) —
+previously it reported success for an operation the core silently
+skipped.
 
 `OpOutcome` variants carry result data back to the reducer: `Stats`,
-`Verified`, `Erased{supported}`, `Blank`, `NotBlank{address}`,
+`Verified`, `Erased`, `Blank`, `NotBlank{address}`,
 `ChipId(info)` — chip-ID results reuse core `chip_id_info` so
 variant/no-ID normalization matches the GUI — plus the Config
 outcomes: `ConfigFuses{rows,n_fuses,n_uids,nibbles,uid_nibbles}` (each
