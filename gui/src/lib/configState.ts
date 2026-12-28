@@ -15,20 +15,20 @@ import type { FuseConfigDef } from "./stores/device";
 // stays defaults-seeded, so neither can represent the other.
 //
 //   none        — never read; no knowledge of chip state
-//   chip        — a successful read (or, transitionally, write — see below)
-//                 established these bytes as chip truth
+//   chip        — a successful read — or a write confirmed by read-back
+//                 verification — established these bytes as chip truth
 //   invalidated — a failed or interrupted config write destroyed confidence;
 //                 chip state is unknown. Data is discarded — distrusted bytes
 //                 must never influence anything — but the distinction from
 //                 "none" matters: never-read and lost-after-failure are
 //                 semantically different states for the user.
 //
-// INTERIM (Phase 1a): write success sets provenance "chip" from *written*
-// bytes without read-back verification — the pre-rework behavior, kept
-// because strict verification false-fails on reserved bits that don't read
-// back cleanly until per-family readback semantics are validated. Phase 2
-// replaces this with the write+verify compound operation; until then the
-// baseline's post-write confidence is inherited optimism, not verification.
+// Phase 2: write success sets provenance "chip" from *verified read-back*
+// bytes — the compound write operation re-reads the chip after writing and
+// only read-back bytes may become the baseline. Optimistic baseline update
+// from intended bytes is the one thing this design must never do, because
+// it reintroduces disguised fiction at the exact moment the user most
+// trusts the panel.
 export type BaselineState =
   | { provenance: "none" }
   | { provenance: "invalidated" }
@@ -375,4 +375,125 @@ export function buildWriteReview(
     (line.dangerous ? dangerous : normal).push(line);
   }
   return { dangerous, normal, totalBits: diff.count };
+}
+
+// ── Verified write outcome (Phase 2) ─────────────────────────────────────
+//
+// The compound write operation reports one of three outcomes. The baseline
+// transitions are data-derived from verified bytes only — never intended
+// bytes:
+//
+//   written   — every implemented bit reads back as written. The readback
+//               is verified chip truth; it becomes the baseline.
+//   mismatch  — the write completed mechanically but some implemented bits
+//               didn't take. The readback is STILL exact verified chip
+//               truth (the failure is unrealized intent, not unknown
+//               state), so it becomes the baseline and the surviving
+//               working image's diff shows precisely what didn't take.
+//               Baseline invalidation is reserved for mechanical failure,
+//               where no trustworthy bytes exist.
+//   drift     — the pre-write read diverged from the baseline; nothing was
+//               written. The fresh read is chip truth and must be absorbed
+//               — but the proven-stale baseline it replaces cannot survive
+//               a discard: canceling the absorption invalidates the
+//               baseline rather than resurrecting known-false bytes.
+
+export interface VerifiedWriteShape {
+  outcome: "written" | "drift" | "mismatch";
+  pre_read: ConfigData | null;
+  readback: ConfigData | null;
+  mismatches: { name: string; written: number; readback: number; bits: number }[];
+}
+
+export interface MismatchBitLine {
+  section: "fuse" | "lock";
+  byteIndex: number;
+  /** Schema byte name (e.g. "lfuse") — the byte-level locator. */
+  byteName: string;
+  bit: number;
+  fieldName: string | null;
+  description: string | null;
+  dangerous: boolean;
+  /** Semantic labels — Programmed/Unprogrammed for inverted (AVR) bits. */
+  intendedLabel: string;
+  actualLabel: string;
+}
+
+export interface MismatchReport {
+  lines: MismatchBitLine[];
+  totalBits: number;
+  /** True when any failing bit lives in the lock section — the modal then
+   *  carries the chip-erase hint, since lock bits clear only by erase. */
+  involvesLockBits: boolean;
+}
+
+/** Build the per-bit report of a verify mismatch. Bit positions come from
+ *  the backend's implemented-bit diff mask; names join positionally with
+ *  the decoder definitions exactly as the write review does. Bytes whose
+ *  names don't resolve against the schema are impossible by construction
+ *  (the backend only writes schema elements) but skip defensively. */
+export function buildMismatchReport(
+  mismatches: { name: string; written: number; readback: number; bits: number }[],
+  schema: ConfigSchemaLike,
+  defs: FuseConfigDef | null,
+  invertFuseBits: boolean,
+): MismatchReport {
+  const lines: MismatchBitLine[] = [];
+  let involvesLockBits = false;
+  for (const m of mismatches) {
+    const fuseIndex = schema.fuses.findIndex((f) => f.name === m.name);
+    const lockIndex = schema.locks.findIndex((l) => l.name === m.name);
+    const section: "fuse" | "lock" | null = fuseIndex >= 0 ? "fuse" : lockIndex >= 0 ? "lock" : null;
+    if (section === null) continue;
+    const byteIndex = section === "fuse" ? fuseIndex : lockIndex;
+    if (section === "lock") involvesLockBits = true;
+    const byteDef = defs
+      ? (section === "fuse" ? defs.fuse_bytes : defs.lock_bytes)[byteIndex]
+      : undefined;
+    const width = 16; // mismatch bits arrive as element-width masks
+    for (let bit = 0; bit < width; bit++) {
+      if (!((m.bits >> bit) & 1)) continue;
+      const intended = (m.written >> bit) & 1;
+      const actual = (m.readback >> bit) & 1;
+      const field = byteDef?.fields.find((f) => f.bit === bit) ?? null;
+      lines.push({
+        section,
+        byteIndex,
+        byteName: m.name,
+        bit,
+        fieldName: field?.name ?? null,
+        description: field?.description ?? null,
+        dangerous: field ? isDangerousBit(field.name) : false,
+        intendedLabel: bitLabel(intended as 0 | 1, invertFuseBits),
+        actualLabel: bitLabel(actual as 0 | 1, invertFuseBits),
+      });
+    }
+  }
+  return { lines, totalBits: lines.length, involvesLockBits };
+}
+
+/** What the drift-absorption resolution does to baseline and working image.
+ *  "replace" and "keep" both adopt the fresh read as baseline — they differ
+ *  only in what happens to the working image. "discard" cannot keep the old
+ *  baseline: drift is proof those bytes are no longer chip truth. */
+export type DriftResolution = "replace" | "keep" | "discard";
+
+export interface DriftEffect {
+  /** Baseline after resolution: the fresh read, or invalidated on discard. */
+  baseline: BaselineState;
+  /** Whether the working image is replaced by the fresh read. */
+  replaceWorking: boolean;
+}
+
+export function resolveDriftChoice(
+  choice: DriftResolution,
+  freshRead: ConfigData,
+): DriftEffect {
+  if (choice === "discard") {
+    return { baseline: { provenance: "invalidated" }, replaceWorking: false };
+  }
+  return {
+    baseline: { provenance: "chip", data: freshRead },
+    replaceWorking: choice === "replace",
+  };
 }

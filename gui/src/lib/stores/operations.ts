@@ -347,8 +347,40 @@ export async function readFuses(icspMode: string, pinCheck: boolean = true): Pro
   return await invoke<ConfigData>("read_fuses", { icspMode, pinCheck });
 }
 
-export async function writeFuses(cfg: FuseValue[], lock: FuseValue[], icspMode: string, pinCheck: boolean = true): Promise<void> {
-  await invoke("write_fuses", { cfgFuses: cfg, lockBits: lock, icspMode, pinCheck });
+// ── Compound verified config write (Phase 2) ─────────────────────────────
+
+export interface FuseMismatch {
+  name: string;
+  written: number;
+  readback: number;
+  bits: number;
+}
+
+export interface VerifiedWriteResult {
+  outcome: "written" | "drift" | "mismatch";
+  pre_read: ConfigData | null;
+  readback: ConfigData | null;
+  mismatches: FuseMismatch[];
+}
+
+/** Compound verified config write — pre-read, drift compare, write,
+ *  post-read, verify inside one backend transaction. Baseline rows are
+ *  null on the no-baseline strong-write path (drift detection skipped);
+ *  verification always runs. */
+export async function writeFusesVerified(
+  cfg: FuseValue[],
+  lock: FuseValue[],
+  baseline: { cfg: FuseValue[]; lock: FuseValue[] } | null,
+  icspMode: string,
+  pinCheck: boolean = true,
+): Promise<VerifiedWriteResult> {
+  return await invoke<VerifiedWriteResult>("write_fuses_verified", {
+    cfgFuses: cfg,
+    lockBits: lock,
+    baseline,
+    icspMode,
+    pinCheck,
+  });
 }
 
 export interface LockStatus {

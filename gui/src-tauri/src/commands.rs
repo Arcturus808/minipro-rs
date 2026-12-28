@@ -4924,16 +4924,88 @@ pub async fn read_fuses(
     }
 }
 
-/// Write fuse / lock bytes to the chip.
+// ── Compound verified config write ──────────────────────────────────────────
+
+#[derive(Serialize)]
+pub struct FuseMismatchDto {
+    name: String,
+    written: u16,
+    readback: u16,
+    bits: u16,
+}
+
+#[derive(Serialize)]
+pub struct VerifiedWriteDto {
+    /// "written" | "drift" | "mismatch"
+    outcome: String,
+    /// Fresh pre-write chip state — present on drift (nothing was written).
+    pre_read: Option<ConfigDataDto>,
+    /// Post-write verified readback — present on written/mismatch.
+    readback: Option<ConfigDataDto>,
+    mismatches: Vec<FuseMismatchDto>,
+}
+
+/// Split core fuse rows (cfg, then user_idN, then locks — the read_fuses
+/// order) into the frontend's ConfigData shape.
+fn rows_to_config_dto(
+    rows: &[minipro_core::operations::FuseValue],
+    fuse_len: usize,
+    uid_len: usize,
+    uid_item: usize,
+    calibration: Vec<u8>,
+    element_size: usize,
+) -> ConfigDataDto {
+    ConfigDataDto {
+        cfg_fuses: rows
+            .iter()
+            .take(fuse_len)
+            .map(|v| FuseValueDto {
+                name: v.name.clone(),
+                value: v.value,
+            })
+            .collect(),
+        lock_bits: rows
+            .iter()
+            .skip(fuse_len + uid_len)
+            .map(|v| FuseValueDto {
+                name: v.name.clone(),
+                value: v.value,
+            })
+            .collect(),
+        user_fuses: rows
+            .iter()
+            .skip(fuse_len)
+            .take(uid_len)
+            .flat_map(|v| minipro_core::operations::pack_fuse_element(v.value, uid_item))
+            .collect(),
+        calibration,
+        element_size,
+    }
+}
+
+/// Compound verified config write — pre-read, drift compare, write,
+/// post-read, verify — inside ONE transaction (one programming-mode entry,
+/// one pin-check gate). The frontend passes its baseline for drift
+/// detection (null on the no-baseline strong-write path); verification
+/// always runs.
+/// The panel's chip-read baseline, for drift detection — both halves or
+/// neither; absent means the no-baseline strong-write path.
+#[derive(Deserialize)]
+pub struct ConfigBaselineDto {
+    cfg: Vec<FuseValueDto>,
+    lock: Vec<FuseValueDto>,
+}
+
 #[tauri::command]
-pub async fn write_fuses(
+pub async fn write_fuses_verified(
     cfgFuses: Vec<FuseValueDto>,
     lockBits: Vec<FuseValueDto>,
+    baseline: Option<ConfigBaselineDto>,
     icspMode: String,
     pinCheck: bool,
     window: Window,
     state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
+) -> Result<VerifiedWriteDto, String> {
     let state_clone = (*state).clone();
     if !state_clone.try_acquire() {
         return Err("Another operation is already running".into());
@@ -4942,7 +5014,7 @@ pub async fn write_fuses(
     let state_task = state_clone.clone();
     let window_clone = window.clone();
     let result = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(15),
         tokio::task::spawn_blocking(move || {
             let mut handle = state_task.take_handle()?;
 
@@ -4953,7 +5025,8 @@ pub async fn write_fuses(
                     .begin_transaction(device.clone())
                     .map_err(|e| e.to_string())?;
 
-                // Pin contact check (pre-operation gate)
+                // Pin contact check (pre-operation gate) — once for the
+                // whole compound operation.
                 let db_paths = get_db_paths(&state_task)?;
                 run_pin_check_if_enabled(
                     &mut handle,
@@ -4963,7 +5036,6 @@ pub async fn write_fuses(
                     &db_paths.infoic,
                 )?;
 
-                // Write CFG + LOCK via high-level function
                 let mut all: Vec<minipro_core::operations::FuseValue> = cfgFuses
                     .iter()
                     .map(|d| minipro_core::operations::FuseValue {
@@ -4980,10 +5052,98 @@ pub async fn write_fuses(
                         }),
                 );
 
-                minipro_core::operations::write_fuses(&mut handle, &all)
-                    .map_err(|e| e.to_string())?;
+                let baseline_rows: Option<Vec<minipro_core::operations::FuseValue>> =
+                    baseline.map(|b| {
+                        let mut rows: Vec<minipro_core::operations::FuseValue> = b
+                            .cfg
+                            .iter()
+                            .map(|d| minipro_core::operations::FuseValue {
+                                name: d.name.clone(),
+                                value: d.value,
+                            })
+                            .collect();
+                        rows.extend(b.lock.iter().map(|d| minipro_core::operations::FuseValue {
+                            name: d.name.clone(),
+                            value: d.value,
+                        }));
+                        rows
+                    });
 
-                Ok::<(), String>(())
+                let outcome = minipro_core::operations::write_fuses_verified(
+                    &mut handle,
+                    &all,
+                    baseline_rows.as_deref(),
+                )
+                .map_err(|e| e.to_string())?;
+
+                // Shape conversion — the same split read_fuses uses, so the
+                // frontend adopts rows through its existing read path.
+                let dev = handle.device().map_err(|e| e.to_string())?;
+                let (fuse_len, element_size) =
+                    if let Some(minipro_core::device::ChipConfig::Mcu(ref cfg)) = dev.config {
+                        (
+                            cfg.fuses.len(),
+                            minipro_core::operations::fuse_element_size(&cfg.name),
+                        )
+                    } else {
+                        (0, 1)
+                    };
+                let uid_len = match &outcome {
+                    minipro_core::operations::VerifiedWrite::Drift(rows)
+                    | minipro_core::operations::VerifiedWrite::Written(rows)
+                    | minipro_core::operations::VerifiedWrite::Mismatch {
+                        readback: rows, ..
+                    } => rows
+                        .iter()
+                        .filter(|v| v.name.starts_with("user_id"))
+                        .count(),
+                };
+                let uid_item = minipro_core::operations::uid_element_size(dev);
+                let calibration = minipro_core::operations::read_chip_calibration(&mut handle)
+                    .unwrap_or_default();
+
+                let convert = |rows: &[minipro_core::operations::FuseValue]| {
+                    rows_to_config_dto(
+                        rows,
+                        fuse_len,
+                        uid_len,
+                        uid_item,
+                        calibration.clone(),
+                        element_size,
+                    )
+                };
+
+                Ok::<VerifiedWriteDto, String>(match outcome {
+                    minipro_core::operations::VerifiedWrite::Drift(rows) => VerifiedWriteDto {
+                        outcome: "drift".into(),
+                        pre_read: Some(convert(&rows)),
+                        readback: None,
+                        mismatches: vec![],
+                    },
+                    minipro_core::operations::VerifiedWrite::Written(rows) => VerifiedWriteDto {
+                        outcome: "written".into(),
+                        pre_read: None,
+                        readback: Some(convert(&rows)),
+                        mismatches: vec![],
+                    },
+                    minipro_core::operations::VerifiedWrite::Mismatch {
+                        readback,
+                        mismatches,
+                    } => VerifiedWriteDto {
+                        outcome: "mismatch".into(),
+                        pre_read: None,
+                        readback: Some(convert(&readback)),
+                        mismatches: mismatches
+                            .iter()
+                            .map(|m| FuseMismatchDto {
+                                name: m.name.clone(),
+                                written: m.written,
+                                readback: m.readback,
+                                bits: m.bits,
+                            })
+                            .collect(),
+                    },
+                })
             })();
 
             let _ = handle.end_transaction();
@@ -4999,7 +5159,7 @@ pub async fn write_fuses(
     state_clone.release();
 
     match result {
-        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Ok(dto))) => Ok(dto),
         Ok(Ok(Err(e))) => Err(e),
         Ok(Err(e)) => Err(format!("Task panicked: {}", e)),
         Err(_) => Err("Operation timed out".into()),
