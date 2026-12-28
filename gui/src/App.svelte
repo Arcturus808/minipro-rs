@@ -2872,6 +2872,8 @@
         <div style="font-size: 12px; line-height: 1.5; margin-bottom: 10px;">
           {#if mismatchReport.involvesLockBits}
             Lock bits are one-way: once programmed they clear only by <b>chip erase</b> — erase the chip, then write again.
+          {:else if mismatchReport.involvesProtectionBits}
+            Code-protection bits are one-way: once programmed they clear only by <b>chip erase</b> — erase the chip, then write again.
           {:else}
             Common causes: one-way or protected bits, worn memory cells, or unstable contact during the write.
           {/if}

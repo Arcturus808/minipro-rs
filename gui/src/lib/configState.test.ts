@@ -499,6 +499,86 @@ describe("buildMismatchReport", () => {
     expect(report.lines[0]).toMatchObject({ bit: 7, fieldName: "RSTDISBL" });
   });
 
+  // PIC-shaped fixtures: config words as fuse elements, no bit inversion,
+  // protection fields named per the database (CP/CPD midrange, CP0 PIC18).
+  const picSchema = {
+    fuses: [{ name: "word1", default_value: 0x3fff }],
+    locks: [],
+  };
+  const picDefs: import("./stores/device").FuseConfigDef = {
+    fuse_bytes: [
+      {
+        name: "word1",
+        width: 16,
+        fields: [
+          { name: "FOSC0", description: "Oscillator selection bit 0", bit: 0 },
+          { name: "CPD", description: "Data code protection", bit: 8 },
+          { name: "CP", description: "Code protection", bit: 13 },
+        ],
+      },
+    ],
+    lock_bytes: [],
+  };
+
+  it("a PIC protection bit refusing unprogramming sets involvesProtectionBits", () => {
+    // CP bit 13: tried to write 1 (unprotect), silicon reads 0 — the exact
+    // validated pic_21/pic_13 one-way failure.
+    const report = buildMismatchReport(
+      [{ name: "word1", written: 0x3fff, readback: 0x1fff, bits: 0x2000 }],
+      picSchema,
+      picDefs,
+      false,
+    );
+    expect(report.involvesProtectionBits).toBe(true);
+    expect(report.involvesLockBits).toBe(false);
+    expect(report.lines[0]).toMatchObject({ bit: 13, fieldName: "CP" });
+  });
+
+  it("PIC18 numbered protection blocks (CP0) match the same keying", () => {
+    const pic18Defs: import("./stores/device").FuseConfigDef = {
+      fuse_bytes: [
+        {
+          name: "word1",
+          width: 16,
+          fields: [{ name: "CP0", description: "Code protection block 0", bit: 0 }],
+        },
+      ],
+      lock_bytes: [],
+    };
+    const report = buildMismatchReport(
+      [{ name: "word1", written: 0xffff, readback: 0xfffe, bits: 0x0001 }],
+      picSchema,
+      pic18Defs,
+      false,
+    );
+    expect(report.involvesProtectionBits).toBe(true);
+  });
+
+  it("a protection bit failing the programming direction does not trigger the erase hint", () => {
+    // written 0 (protect), reads 1 — erase is not the remedy for a bit
+    // that never programmed; the generic worn-cell/contact copy applies.
+    const report = buildMismatchReport(
+      [{ name: "word1", written: 0x1fff, readback: 0x3fff, bits: 0x2000 }],
+      picSchema,
+      picDefs,
+      false,
+    );
+    expect(report.involvesProtectionBits).toBe(false);
+  });
+
+  it("a regular PIC config bit refusing unprogramming does not trigger the erase hint", () => {
+    // Same direction as the protection case, but FOSC0 is freely
+    // bidirectional silicon — a failure here is worn-cell/contact, not
+    // protection semantics.
+    const report = buildMismatchReport(
+      [{ name: "word1", written: 0x3fff, readback: 0x3ffe, bits: 0x0001 }],
+      picSchema,
+      picDefs,
+      false,
+    );
+    expect(report.involvesProtectionBits).toBe(false);
+  });
+
   it("multiple failing bits in one byte expand to multiple lines", () => {
     const report = buildMismatchReport(
       [{ name: "lfuse", written: 0xff, readback: 0x00, bits: 0x11 }],

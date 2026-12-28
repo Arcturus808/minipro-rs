@@ -425,7 +425,24 @@ export interface MismatchReport {
   /** True when any failing bit lives in the lock section — the modal then
    *  carries the chip-erase hint, since lock bits clear only by erase. */
   involvesLockBits: boolean;
+  /** True when any failing bit is a PIC code-protection bit that refused
+   *  the unprogramming direction (written 1, reads 0) — the modal then
+   *  carries the same chip-erase hint, since PIC protection bits share
+   *  the lock-bit semantics: programmable 1→0 freely, restorable only
+   *  by full chip erase (validated on pic_21 CP/CPD, pic_13 CP, pic_32
+   *  CP0 — extended PIC validation 2026-12). Direction-gated because
+   *  only the unprogramming failure is erase-recoverable — a protection
+   *  bit failing the programming direction is worn-cell/contact
+   *  territory, which the generic copy covers. */
+  involvesProtectionBits: boolean;
 }
+
+/** PIC code-protection field names sharing the one-way-until-erase
+ *  semantics: CP/CPD on midrange, CP0–CPn block protection on PIC18.
+ *  Name-keyed like the dangerous-bit classification; deliberately
+ *  narrower than that set — erase recovery is validated only for the
+ *  code-protection family, not for WRT/EBTR/DEBUG-class bits. */
+const ERASE_RECOVERY_PROTECTION_NAMES = /^(CP|CPD|CP[0-9]+)$/;
 
 /** Build the per-bit report of a verify mismatch. Bit positions come from
  *  the backend's implemented-bit diff mask; names join positionally with
@@ -440,6 +457,7 @@ export function buildMismatchReport(
 ): MismatchReport {
   const lines: MismatchBitLine[] = [];
   let involvesLockBits = false;
+  let involvesProtectionBits = false;
   for (const m of mismatches) {
     const fuseIndex = schema.fuses.findIndex((f) => f.name === m.name);
     const lockIndex = schema.locks.findIndex((l) => l.name === m.name);
@@ -456,6 +474,14 @@ export function buildMismatchReport(
       const intended = (m.written >> bit) & 1;
       const actual = (m.readback >> bit) & 1;
       const field = byteDef?.fields.find((f) => f.bit === bit) ?? null;
+      if (
+        field &&
+        intended === 1 &&
+        actual === 0 &&
+        ERASE_RECOVERY_PROTECTION_NAMES.test(field.name.toUpperCase())
+      ) {
+        involvesProtectionBits = true;
+      }
       lines.push({
         section,
         byteIndex,
@@ -469,7 +495,7 @@ export function buildMismatchReport(
       });
     }
   }
-  return { lines, totalBits: lines.length, involvesLockBits };
+  return { lines, totalBits: lines.length, involvesLockBits, involvesProtectionBits };
 }
 
 /** What the drift-absorption resolution does to baseline and working image.
