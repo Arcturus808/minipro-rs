@@ -5,6 +5,41 @@ requirements. Extracted from AGENTS.md — check here before touching related
 code; several fixes document upstream C minipro behavior that must be
 preserved.
 
+## PIC18 flash writes reset config to the erased state (documented behavior)
+
+On PIC18F1220 (pic_32 — and by extension the byte-oriented PIC18 config
+architecture) writing program memory resets the config bytes to their
+**erased** state, because the firmware's flash-write sequence begins
+with a bulk erase and the erase clears config along with flash. Note
+the erased config is *not* the factory config: byte 1 erases to `0xcf`
+while the factory-shipped state was `0x04`. Consequence for write
+sequencing: since flash writes and config writes are separate
+operations (CLI `-w` vs `-c config`, GUI write op vs config panel),
+config must be written **after** flash — writing config first and then
+flashing silently discards it. (The GUI config panel's pre-write drift
+check catches the divergence at the next config write, so the failure
+is detected rather than invisible — but the correct order avoids it.)
+Midrange PICs (pic_6/pic_13/pic_21) erase config to all-1s on bulk
+erase too; the PIC18 case is documented because its erased state
+differs from factory state, which makes the reset visible.
+Established during extended PIC validation (2026-12) — empirical, with
+fuse_probe and CRC comparison.
+
+## PIC config words are aliased into the program-memory read map (documented behavior)
+
+On midrange PICs the program-memory **read** map echoes the config
+word(s) at fixed low addresses: PIC16F628A (pic_21) at bytes 2–3,
+PIC12F1822 (pic_13) at four positions stride 1024 (bytes 2, 1026,
+2050, 3074). This is read-side only — writing those addresses does
+not corrupt config, and config writes do not write flash. Consequence:
+any CRC or byte comparison of a full-chip flash read shifts when the
+config bits change, even though no user data changed. Established
+during extended PIC validation (2026-12) with `fuse_probe` +
+controlled config writes; verified harmless in both directions.
+Firmware behavior, not a minipro-rs bug — but anyone diffing flash
+images across config changes will rediscover it the hard way without
+this note.
+
 ## PIC OSCCAL calibration machinery is invented and misaimed — displays memory word 0 as calibration data (documented, unfixed)
 
 The `read_osccal`/`write_osccal` pair (introduced in a 2026-06 feature

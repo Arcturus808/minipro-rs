@@ -1526,7 +1526,43 @@ semantics, config writes proven surgical: program memory byte-identical
 across config writes in either direction; CP activation does not disturb
 config readback; drift detection correct through the hex-only fallback
 panel), and `pic_*` enabled family-wide on the same shared-protocol
-grounds. The validation tool is
+grounds.
+
+**Extended PIC validation (2026-12)** covered three more families on
+factory-fresh chips — pic_21 (PIC16F628A), pic_13 (PIC12F1822), pic_32
+(PIC18F1220) — each through the full matrix: raw probe empirics plus
+GUI write-verify both directions, the one-way-bit mismatch path, and
+drift detection after a behind-the-back erase. Per-family empirics:
+
+- **pic_21** (one config word, mask 0x21ff): out-of-mask bits 9–12 read
+  fixed 1 and are not writable; regular bits are bidirectional and
+  config writes are surgical (flash byte-identical across writes either
+  direction); the protection bits CP (bit 13) and CPD (bit 8) are
+  one-way without bulk erase — the mismatch modal reported
+  `word1 · CPD: written 1, reads 0` exactly.
+- **pic_13** (two config words): word1's out-of-mask bits 10–12 are
+  **actually writable** — real flash cells the database mask does not
+  cover. This is the concrete silicon proof of the RMW design premise:
+  fill-1s writes would silently clobber out-of-band-programmed state in
+  those bits, while RMW sourcing preserves it. word2's out-of-mask bits
+  read fixed 1 and are not writable. word1 bits 7–8 (7 = CP) are
+  one-way without erase; the mismatch modal reported
+  `· CP: written 1, reads 0` exactly.
+- **pic_32** (seven config words, PIC18 byte-oriented config):
+  out-of-mask bits read fixed **0** — the opposite polarity from
+  midrange PICs — and are not writable (wrote 0xff into byte 1, reads
+  0xcf); deterministic either way, so RMW-safe. Regular bits are
+  bidirectional and surgical. Protection bits (e.g. word5 bit0, CP0)
+  are one-way without bulk erase — mismatch modal reported
+  `· CP0: written 1, reads 0` exactly. Two cross-domain findings:
+  erased config is **not** the factory config (byte 1 erases to 0xcf,
+  the factory state was 0x04), and — because a flash write begins with
+  a bulk erase — **writing program memory resets config to the erased
+  state**, so config must be written after flash (or re-written) when
+  the two are programmed separately. The erase-behind-the-back drift
+  test reported the correct bit count on all three chips.
+
+The validation tool is
 `crates/minipro-core/examples/fuse_probe.rs` — raw section reads/writes
 with no normalization — and the validation matrix lives in the ROADMAP
 Phase 2 verification spec: write-then-verify, drift (erase behind the
