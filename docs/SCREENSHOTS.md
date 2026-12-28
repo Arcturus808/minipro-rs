@@ -147,7 +147,7 @@ run a Read. Frame shows the completed read — hex viewer populated, log with
 pin-contact / chip-ID / read-complete sequence, ZIF panel all pins OK.
 Window title bar in frame (do NOT crop). Version badge reads current.
 
-### `minipro_rs_cnf_lt.png` (704×668)
+### `minipro_rs_cnf_lt.png` (848×668)
 
 GUI Config panel crop, light theme. Select `ATTINY85V@DIP8`, open Config,
 expand the CONFIG section, then click Read Config from Chip and let the
@@ -158,7 +158,7 @@ baseline; a capture without it shows the reference state instead of live
 chip values. The config editor lives in the lower operation-scoped surface
 in a fixed/scroll/fixed composition: provenance banner pinned at top
 ("Values from the chip." post-read), decoder cards in the scroll region,
-and the Read/Write footer pinned at bottom. The crop spans the whole
+and the Revert/Read/Write footer pinned at bottom. The crop spans the whole
 config card — banner through footer — no app header, no operations strip
 in frame. Fuse values vary with the chip's programming history — the
 continuity anchor is the flash CRC, not fuse values. Region capture, no
