@@ -334,7 +334,7 @@ fn run_in_transaction(
                 ));
             }
             erase_chip(h).map_err(|e| e.to_string())?;
-            Ok(OpOutcome::Erased { supported: true })
+            Ok(OpOutcome::Erased)
         }
         OpKind::Blank => match blank_check(h) {
             Ok(()) => Ok(OpOutcome::Blank),

@@ -987,15 +987,8 @@ impl App {
             Ok(OpOutcome::Verified) => {
                 self.push_log(log::Level::Info, "✓ verify passed");
             }
-            Ok(OpOutcome::Erased { supported }) => {
-                if supported {
-                    self.push_log(log::Level::Info, "✓ erase complete");
-                } else {
-                    self.push_log(
-                        log::Level::Warn,
-                        "device has no electrical erase (UV EPROM?) — nothing to do",
-                    );
-                }
+            Ok(OpOutcome::Erased) => {
+                self.push_log(log::Level::Info, "✓ erase complete");
             }
             Ok(OpOutcome::Blank) => {
                 self.push_log(log::Level::Info, "✓ chip is blank");

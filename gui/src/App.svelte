@@ -1935,7 +1935,7 @@
                 <button
                   class="btn preset-filled-primary-500 px-8 py-2.5 text-base font-semibold disabled:opacity-40"
                   onclick={onStart}
-                  disabled={$isRunning || !$selectedDevice || ($activeOperation === "erase" && !$selectedDevice.can_erase)}
+                  disabled={$isRunning || !$selectedDevice || ($activeOperation === "erase" && isEraseUnsupported)}
                 >
                   <span>{startButtonLabel}</span>
                   <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">

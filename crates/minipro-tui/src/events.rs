@@ -122,9 +122,7 @@ pub enum OpOutcome {
         data: Vec<u8>,
     },
     Verified,
-    Erased {
-        supported: bool,
-    },
+    Erased,
     Blank,
     NotBlank {
         address: u32,
