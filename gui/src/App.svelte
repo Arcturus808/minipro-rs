@@ -53,6 +53,10 @@
     seedWorkingFromDefaults,
     mergeReadIntoSchemaOrder,
     configImagesEqual,
+    diffConfigImages,
+    buildWriteReview,
+    isDangerousBit,
+    dangerRecoveryText,
     type BaselineState,
   } from "./lib/configState";
   import TerminalLog from "./lib/components/TerminalLog.svelte";
@@ -66,6 +70,7 @@
   import IdentifyResults from "./lib/components/IdentifyResults.svelte";
   import SettingsPanel from "./lib/components/SettingsPanel.svelte";
   import FuseBitDecoder from "./lib/components/FuseBitDecoder.svelte";
+  import FuseBitPopover from "./lib/components/FuseBitPopover.svelte";
   import {
     batchState,
     batchModeEnabled,
@@ -125,6 +130,7 @@
   const batchHelpBackdrop = backdropDismiss(() => (showBatchHelp = false));
   const logicHelpBackdrop = backdropDismiss(() => (showLogicHelp = false));
   const fuseWriteConfirmBackdrop = backdropDismiss(() => (showFuseWriteConfirm = false));
+  const deviceSwitchBackdrop = backdropDismiss(() => resolveDeviceSwitch(false));
   const configReadConflictBackdrop = backdropDismiss(() => resolveConfigReadConflict("cancel"));
   const defaultsConfirmBackdrop = backdropDismiss(() => (showDefaultsConfirm = false));
   let configExpanded = $state(false);
@@ -171,14 +177,122 @@
     })),
   );
   let cfgWriteGate = $derived(writeGate(configBaseline, configData));
-  // Panel-vs-chip divergence for provenance copy: true exactly when the
-  // working image differs from a chip-read baseline. Not Phase 1b dirty
-  // tracking — just honest labeling of what the values on screen are.
-  let cfgDivergent = $derived(
+  // Dirty mask + per-bit diff (Phase 1b) — derived from data, never event
+  // history, so reverting a bit un-dirties it. Exists only against a
+  // chip-read baseline: with no baseline there is nothing to diverge from,
+  // and the write gate's strong form already carries that meaning. The mask
+  // drives highlighting, the revert action, the diff-view write confirmation
+  // and precision danger warnings — never byte composition: the complete
+  // working image is always written wholesale regardless of how few bits
+  // are dirty.
+  let configDiff = $derived(
     configBaseline.provenance === "chip" && configData !== null
-      ? !configImagesEqual(configBaseline.data, configData)
-      : false,
+      ? diffConfigImages(configBaseline.data, configData)
+      : null,
   );
+  // Panel-vs-chip divergence for provenance copy: true exactly when the
+  // working image differs from a chip-read baseline.
+  let cfgDivergent = $derived(configDiff !== null && configDiff.count > 0);
+  // Write-review structure for the diff-view confirmation — dangerous
+  // changes grouped first. Precision replaces the legacy presence-based
+  // warning: a dangerous bit appears only when its value actually differs
+  // from baseline, so an AVR write that touches no dangerous bits carries
+  // no warning at all.
+  let writeReview = $derived(
+    configDiff !== null
+      ? buildWriteReview(configDiff, $fuseBitDefs, $selectedDevice?.invert_fuse_bits ?? false)
+      : null,
+  );
+
+  // ── Per-bit documentation popover (Phase 1b) ────────────────────────────
+  // Opened by the reference-mode cell click or the universal (?) affordance
+  // on a bit-name label; both entries open the same popover. The click never
+  // edits and never initializes — the executable-hint buttons inside the
+  // popover are the only initialization path, an explicit act.
+  interface FuseBitInfo {
+    section: "fuse" | "lock";
+    byteIndex: number;
+    bit: number;
+    x: number;
+    y: number;
+  }
+  let fuseBitInfo = $state<FuseBitInfo | null>(null);
+
+  function showFuseBitInfo(section: "fuse" | "lock", byteIndex: number, bit: number, x: number, y: number) {
+    fuseBitInfo = { section, byteIndex, bit, x, y };
+  }
+
+  // Popover content resolution — field metadata joins positionally with the
+  // decoder definitions (the same join the cards use). Values come from the
+  // three layers: baseline (chip) / working / factory default, each present
+  // only when it actually exists.
+  let fuseBitInfoContent = $derived.by(() => {
+    if (!fuseBitInfo || !$fuseBitDefs) return null;
+    const byteDef = (fuseBitInfo.section === "fuse" ? $fuseBitDefs.fuse_bytes : $fuseBitDefs.lock_bytes)[fuseBitInfo.byteIndex];
+    const field = byteDef?.fields.find((f) => f.bit === fuseBitInfo!.bit);
+    if (!byteDef || !field) return null;
+    const rows = fuseBitInfo.section === "fuse" ? cfgRows : lockRows;
+    const row = rows[fuseBitInfo.byteIndex];
+    const baseArr = configBaseline.provenance === "chip"
+      ? (fuseBitInfo.section === "fuse" ? configBaseline.data.cfg_fuses : configBaseline.data.lock_bits)
+      : null;
+    const chipVal = baseArr?.[fuseBitInfo.byteIndex]?.value ?? null;
+    const workVal = row?.value ?? null;
+    const mask = 1 << fuseBitInfo.bit;
+    return {
+      fieldName: field.name,
+      description: field.description,
+      byteLabel: row?.schema.display_name ?? byteDef.name,
+      dangerous: isDangerousBit(field.name),
+      recovery: dangerRecoveryText(field.name),
+      defaultBit: row ? (row.schema.default_value & mask) !== 0 ? 1 : 0 : 0,
+      chipBit: chipVal !== null ? (chipVal & mask) !== 0 ? 1 : 0 : null,
+      workingBit: workVal !== null ? (workVal & mask) !== 0 ? 1 : 0 : null,
+    };
+  });
+  // ── Device-reselection dirty-loss guard (Phase 1b) ──────────────────────
+  // Selection changes destroy the panel state (baseline + working), so the
+  // destruction must be confirmed when the working image is user work that
+  // cannot be re-derived: divergent from the chip baseline, or — with no
+  // chip baseline — divergent from the factory template. Clean and
+  // template-identical images are one-click re-derivable, not user work.
+  let showDeviceSwitchConfirm = $state(false);
+  let pendingDeviceSwitch = $state<(() => void) | null>(null);
+  let deviceSwitchLossCount = $state(0);
+
+  function configWorkLossCount(): number {
+    if (!configData || !configSchemaMcu || !$selectedDevice) return 0;
+    if (configDiff !== null) return configDiff.count;
+    if (configBaseline.provenance !== "chip") {
+      const template = seedWorkingFromDefaults(
+        configSchemaMcu,
+        fuseElementSize($selectedDevice.config_name),
+      );
+      return diffConfigImages(template, configData).count;
+    }
+    return 0;
+  }
+
+  // The gate every selection-change path routes through: run immediately
+  // when nothing would be lost, otherwise hold the action for confirmation.
+  function requestDeviceChange(action: () => void) {
+    const loss = configWorkLossCount();
+    if (loss === 0) {
+      action();
+      return;
+    }
+    deviceSwitchLossCount = loss;
+    pendingDeviceSwitch = action;
+    showDeviceSwitchConfirm = true;
+  }
+
+  function resolveDeviceSwitch(confirmed: boolean) {
+    const action = pendingDeviceSwitch;
+    showDeviceSwitchConfirm = false;
+    pendingDeviceSwitch = null;
+    if (confirmed && action) action();
+  }
+
   // Read-conflict resolution state: a read that would clobber a divergent
   // working image is held until the user chooses.
   let showConfigReadConflict = $state(false);
@@ -196,7 +310,7 @@
 
   // Close help/confirm modals on Escape (global listener — modals don't receive focus on open)
   $effect(() => {
-    if (!showConfigHelp && !showBatchHelp && !showFuseWriteConfirm && !showLogicHelp && !showSpiSrHelp && !showConfigReadConflict && !showDefaultsConfirm) return;
+    if (!showConfigHelp && !showBatchHelp && !showFuseWriteConfirm && !showLogicHelp && !showSpiSrHelp && !showConfigReadConflict && !showDefaultsConfirm && !showDeviceSwitchConfirm) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -207,6 +321,7 @@
         showSpiSrHelp = false;
         showDefaultsConfirm = false;
         if (showConfigReadConflict) resolveConfigReadConflict("cancel");
+        if (showDeviceSwitchConfirm) resolveDeviceSwitch(false);
       }
     };
     document.addEventListener("keydown", handler);
@@ -633,6 +748,30 @@
     }
   }
 
+  // Byte display label for write-review lines — the schema display name
+  // ("Low Fuse") via the same positional join the rows use, falling back to
+  // the raw byte name when the schema is unavailable.
+  function byteDisplayLabel(section: "fuse" | "lock", byteIndex: number): string {
+    const rows = section === "fuse" ? cfgRows : lockRows;
+    return rows[byteIndex]?.schema.display_name ?? rows[byteIndex]?.schema.name ?? `byte ${byteIndex}`;
+  }
+
+  // Revert the working image to the chip baseline — the undo-covering
+  // action for config edits (the spec deliberately rejects full undo/redo;
+  // revert-to-baseline covers the need in a panel where sessions flip a
+  // few bits). Deep copy: working and baseline must never share references.
+  function revertConfigChanges() {
+    if (configBaseline.provenance !== "chip" || !configData) return;
+    configData = {
+      ...configBaseline.data,
+      cfg_fuses: configBaseline.data.cfg_fuses.map((f) => ({ ...f })),
+      lock_bits: configBaseline.data.lock_bits.map((l) => ({ ...l })),
+      user_fuses: [...configBaseline.data.user_fuses],
+      calibration: [...configBaseline.data.calibration],
+    };
+    logs.info("Working values reverted to the chip's values");
+  }
+
   async function writeAllFuses() {
     if (!configData) return;
     showFuseWriteConfirm = true;
@@ -700,12 +839,6 @@
     } catch (e) {
       logs.error(`SPI status write failed: ${e}`);
     }
-  }
-
-  // Check if any fuse field name matches a dangerous fuse pattern
-  function hasDangerousFuseChange(): boolean {
-    if (!configData) return false;
-    return configData.cfg_fuses.some((f) => isDangerousFuse(f.name));
   }
 
   function isDangerousFuse(name: string): boolean {
@@ -1064,7 +1197,7 @@
     <!-- Left sidebar: Device selector + Diagnostics -->
     <aside class="flex flex-col border-r border-surface-200-800 gap-2 p-2 shrink-0" style="width: {leftWidth}px;">
       <div class="flex-1 min-h-0">
-        <DeviceSelector />
+        <DeviceSelector guardSelectionChange={requestDeviceChange} />
       </div>
       <!-- Diagnostics is capped at half the sidebar with internal scroll:
            result cards (health check, SRAM test) grow the panel, and
@@ -1482,7 +1615,7 @@
                     <div class="flex-1"></div>
                     <button
                       class="text-xs px-2.5 py-1 opacity-60 hover:opacity-100 underline transition-opacity"
-                      onclick={() => deselectDevice()}
+                      onclick={() => requestDeviceChange(() => void deselectDevice())}
                       disabled={$isRunning || $identifyRunning}
                       title="Deselect this device to identify an unknown logic IC"
                     >
@@ -1846,6 +1979,7 @@
                                 }}
                                 onclick={(e) => e.stopPropagation()}
                                 maxlength={fuseHexDigits()}
+                                class:cfg-dirty-hex={(configDiff?.xorFuse[row.index] ?? 0) !== 0}
                               />
                             {/if}
                           </div>
@@ -1867,6 +2001,7 @@
                                 }}
                                 onclick={(e) => e.stopPropagation()}
                                 maxlength={fuseHexDigits()}
+                                class:cfg-dirty-hex={(configDiff?.xorLock[row.index] ?? 0) !== 0}
                               />
                             {/if}
                           </div>
@@ -1895,6 +2030,8 @@
                                     invertFuseBits={$selectedDevice?.invert_fuse_bits ?? false}
                                     onchange={(v) => setCfgValue(row.index, v)}
                                     isSingleCard={singleCard}
+                                    dirtyMask={configDiff?.xorFuse[row.index] ?? 0}
+                                    onshowinfo={(bit, x, y) => showFuseBitInfo("fuse", row.index, bit, x, y)}
                                   />
                                 {:else}
                                   <!-- Fallback: no bit def for this fuse byte -->
@@ -1916,6 +2053,7 @@
                                               if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setCfgValue(row.index, v);
                                             }}
                                             maxlength={fuseHexDigits()}
+                                            class:cfg-dirty-hex={(configDiff?.xorFuse[row.index] ?? 0) !== 0}
                                           />
                                         {/if}
                                       </div>
@@ -1938,6 +2076,8 @@
                                     invertFuseBits={$selectedDevice?.invert_fuse_bits ?? false}
                                     onchange={(v) => setLockValue(row.index, v)}
                                     isSingleCard={singleCard}
+                                    dirtyMask={configDiff?.xorLock[row.index] ?? 0}
+                                    onshowinfo={(bit, x, y) => showFuseBitInfo("lock", row.index, bit, x, y)}
                                   />
                                 {:else}
                                   <div class="bg-surface-100-900 rounded-lg p-3 space-y-2">
@@ -1958,6 +2098,7 @@
                                               if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setLockValue(row.index, v);
                                             }}
                                             maxlength={fuseHexDigits()}
+                                            class:cfg-dirty-hex={(configDiff?.xorLock[row.index] ?? 0) !== 0}
                                           />
                                         {/if}
                                       </div>
@@ -1987,6 +2128,7 @@
                                         const v = parseInt(e.currentTarget.value, 16);
                                         if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setCfgValue(row.index, v);
                                       }}
+                                      class:cfg-dirty-hex={(configDiff?.xorFuse[row.index] ?? 0) !== 0}
                                     />
                                   {/if}
                                   <span class="flex items-center gap-2 text-xs flex-1">
@@ -2015,6 +2157,7 @@
                                         const v = parseInt(e.currentTarget.value, 16);
                                         if (!isNaN(v) && v >= 0 && v <= fuseMaxValue()) setLockValue(row.index, v);
                                       }}
+                                      class:cfg-dirty-hex={(configDiff?.xorLock[row.index] ?? 0) !== 0}
                                     />
                                   {/if}
                                   <span class="flex items-center gap-2 text-xs flex-1">
@@ -2048,6 +2191,16 @@
                    the danger styling because it is the consequential act. -->
               {#if configData !== null}
                 <div class="shrink-0 border-t border-surface-200-800 px-3 py-2 flex gap-2">
+                  <button
+                    class="btn text-sm px-3 py-2 font-semibold opacity-60 hover:opacity-100 disabled:opacity-30 transition-opacity"
+                    onclick={revertConfigChanges}
+                    disabled={!cfgDivergent || $isRunning}
+                    title={cfgDivergent
+                      ? `Discard ${configDiff?.count ?? 0} changed bit${(configDiff?.count ?? 0) === 1 ? "" : "s"} — restore the chip's values`
+                      : "No changes to revert — working values match the chip"}
+                  >
+                    Revert Changes
+                  </button>
                   <button
                     class="btn preset-tonal text-sm px-3 py-2 flex-1 font-semibold"
                     onclick={doReadConfig}
@@ -2153,17 +2306,17 @@
             <!-- "Select a logic IC" mode: results table always visible -->
             {#if $identifyResults && $identifyResults.length > 0}
               <div class="card preset-filled-surface-100-900 border border-surface-200-800 h-full overflow-hidden">
-                <IdentifyResults results={$identifyResults} />
+                <IdentifyResults results={$identifyResults} guardSelectionChange={requestDeviceChange} />
               </div>
             {:else}
               <div class="card preset-filled-surface-100-900 border border-surface-200-800 h-full overflow-hidden">
-                <IdentifyResults results={[]} />
+                <IdentifyResults results={[]} guardSelectionChange={requestDeviceChange} />
               </div>
             {/if}
           {:else if $identifyResults}
             <!-- Logic device selected but identify results still visible -->
             <div class="card preset-filled-surface-100-900 border border-surface-200-800 h-full overflow-hidden">
-              <IdentifyResults results={$identifyResults} />
+              <IdentifyResults results={$identifyResults} guardSelectionChange={requestDeviceChange} />
             </div>
           {:else if $logicTestResult}
             <div class="card preset-filled-surface-100-900 border border-surface-200-800 h-full overflow-hidden">
@@ -2551,6 +2704,55 @@
     </div>
   {/if}
 
+  {#if fuseBitInfo && fuseBitInfoContent}
+    <FuseBitPopover
+      fieldName={fuseBitInfoContent.fieldName}
+      bit={fuseBitInfo.bit}
+      byteLabel={fuseBitInfoContent.byteLabel}
+      invertFuseBits={$selectedDevice?.invert_fuse_bits ?? false}
+      description={fuseBitInfoContent.description}
+      dangerous={fuseBitInfoContent.dangerous}
+      recovery={fuseBitInfoContent.recovery}
+      defaultBit={fuseBitInfoContent.defaultBit}
+      chipBit={fuseBitInfoContent.chipBit}
+      workingBit={fuseBitInfoContent.workingBit}
+      x={fuseBitInfo.x}
+      y={fuseBitInfo.y}
+      isReference={configData === null}
+      canRead={$isConnected}
+      onclose={() => fuseBitInfo = null}
+      onread={doReadConfig}
+      onloaddefaults={loadFactoryDefaults}
+    />
+  {/if}
+
+  {#if showDeviceSwitchConfirm}
+    <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
+    <div
+      style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 50; background: rgba(0,0,0,0.4);"
+      onmousedown={deviceSwitchBackdrop.onmousedown}
+      onmouseup={deviceSwitchBackdrop.onmouseup}
+    >
+      <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 340px; max-width: 420px;">
+        <div style="font-size: 15px; font-weight: 600; margin-bottom: 14px;">Discard config changes?</div>
+        <div style="font-size: 12px; line-height: 1.5; margin-bottom: 14px;">
+          Edits in the config panel have not been written to the chip — switching devices will discard them
+          ({deviceSwitchLossCount === 1 ? "1 bit" : `${deviceSwitchLossCount} bits`}).
+        </div>
+        <div style="display: flex; gap: 8px; justify-content: flex-end;">
+          <button
+            style="padding: 6px 14px; border: 1px solid #ccc; background: transparent; border-radius: 4px; cursor: pointer; font-size: 13px;"
+            onclick={() => resolveDeviceSwitch(false)}
+          >Cancel</button>
+          <button
+            style="padding: 6px 14px; border: none; background: #dc2626; color: white; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: 600;"
+            onclick={() => resolveDeviceSwitch(true)}
+          >Discard and Switch</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
   {#if showFuseWriteConfirm}
     <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
     <div
@@ -2561,20 +2763,54 @@
       <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 360px; max-width: 440px;">
         <div style="font-size: 15px; font-weight: 600; margin-bottom: 14px;">Write Config to Chip?</div>
         <div style="font-size: 12px; line-height: 1.5; margin-bottom: 14px;">
-          This will write all fuse and lock bit values to the chip.
           {#if cfgWriteGate === "strong-confirm"}
+            This will write all fuse and lock bit values to the chip.
             <div style="color: #dc2626; margin-top: 8px; font-weight: 600;">
               Caution: Every fuse and lock bit will be overwritten unconditionally — the chip's current configuration is unknown, so no comparison is possible. If this chip is locked or write-protected, erase it first — chip erase clears lock bits.
             </div>
-          {/if}
-          {#if hasDangerousFuseChange()}
-            <div style="color: #dc2626; margin-top: 8px; font-weight: 600;">
-              Warning: One or more dangerous fuses (RSTDISBL, SPIEN, JTAGEN, DWEN) are present.
-              Writing incorrect values can make the chip inaccessible via ISP and require high-voltage programming to recover.
+          {:else if writeReview}
+            <!-- Diff review — the user verifies exactly what they intended.
+                 Only changed bits appear; dangerous changes group at the top
+                 because they are the ones that can cost programming access. -->
+            <div style="margin-bottom: 6px;">
+              {writeReview.totalBits === 1 ? "1 bit will change" : `${writeReview.totalBits} bits will change`} — the write programs the complete panel state, not only the changes:
             </div>
-          {:else}
-            <div style="margin-top: 8px; opacity: 0.7;">
-              Incorrect fuse settings can make the chip inaccessible. Double-check values against the datasheet before continuing.
+            <div style="max-height: 40vh; overflow-y: auto; margin: 0 -4px; padding: 0 4px;">
+              {#if writeReview.dangerous.length > 0}
+                <div style="color: #dc2626; font-weight: 600; margin: 8px 0 4px;">
+                  ⚠ Dangerous — can cost programming access:
+                </div>
+                {#each writeReview.dangerous as line}
+                  <div style="margin: 0 0 8px 4px; padding-left: 8px; border-left: 3px solid #dc2626;">
+                    <div style="font-weight: 600; font-family: monospace;">
+                      {byteDisplayLabel(line.section, line.byteIndex)} · {line.fieldName ?? `bit ${line.bit}`}:
+                      {line.fromLabel} → {line.toLabel}
+                    </div>
+                    {#if line.description}
+                      <div style="opacity: 0.75;">{line.description}</div>
+                    {/if}
+                    {#if line.recovery}
+                      <div style="color: #dc2626;">{line.recovery}</div>
+                    {/if}
+                  </div>
+                {/each}
+              {/if}
+              {#if writeReview.normal.length > 0}
+                {#if writeReview.dangerous.length > 0}
+                  <div style="font-weight: 600; margin: 8px 0 4px; opacity: 0.8;">Other changes:</div>
+                {/if}
+                {#each writeReview.normal as line}
+                  <div style="margin: 0 0 6px 4px; padding-left: 8px; border-left: 3px solid #f59e0b;">
+                    <div style="font-weight: 600; font-family: monospace;">
+                      {byteDisplayLabel(line.section, line.byteIndex)} · {line.fieldName ?? `bit ${line.bit}`}:
+                      {line.fromLabel} → {line.toLabel}
+                    </div>
+                    {#if line.description}
+                      <div style="opacity: 0.75;">{line.description}</div>
+                    {/if}
+                  </div>
+                {/each}
+              {/if}
             </div>
           {/if}
         </div>

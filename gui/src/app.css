@@ -126,3 +126,14 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(128, 128, 128, 0.5);
 }
+
+/* Config dirty highlighting (Phase 1b) — amber in the hex viewer's
+   pending-edit visual language. Explicit foreground+background pair reads
+   correctly in both themes; used by the fuse decoder and the fallback
+   hex inputs. A bit/byte is dirty iff it differs from the chip baseline —
+   data-derived, so reverting un-highlights. */
+.cfg-dirty-hex {
+  background: #fef3c7 !important;
+  color: #92400e !important;
+  font-weight: 600;
+}

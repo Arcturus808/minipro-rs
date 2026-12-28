@@ -238,13 +238,28 @@
     }
   }
 
+  // Dirty-loss guard (Phase 1b): every selection change routes through the
+  // host's gate, which confirms first when a dirty config working image
+  // would be destroyed. Without the prop the component is standalone and
+  // selection happens immediately.
+  let { guardSelectionChange }: { guardSelectionChange?: (action: () => void) => void } = $props();
+
+  function guard(action: () => void) {
+    if (guardSelectionChange) guardSelectionChange(action);
+    else action();
+  }
+
   // Monotonic guard against out-of-order invoke responses: arrow-key
   // auto-repeat fires selections faster than the backend answers them,
   // and a late response must not overwrite the info of a newer selection
   // (panels would show device A's data while device B is highlighted).
   let selectSeq = 0;
 
-  async function onSelect(name: string) {
+  function onSelect(name: string) {
+    guard(() => void doSelect(name));
+  }
+
+  async function doSelect(name: string) {
     const seq = ++selectSeq;
     selectedName = name;
     const info = await invoke<any>("select_device", { name });
@@ -258,6 +273,10 @@
   }
 
   function onDeselect() {
+    guard(doDeselect);
+  }
+
+  function doDeselect() {
     selectSeq++; // invalidate any in-flight select
     selectedName = null;
     selectedInfo = null;

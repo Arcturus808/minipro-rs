@@ -20,6 +20,14 @@
     onchange: (value: number) => void;
     /** When true, card is the only one on screen — scale up to fill space. */
     isSingleCard?: boolean;
+    /** XOR mask of bits differing from the chip baseline (Phase 1b dirty
+     *  tracking) — derived from data, so a reverted bit un-highlights.
+     *  Zero when clean or when no baseline exists. */
+    dirtyMask?: number;
+    /** Opens the per-bit documentation popover — the reference-mode cell
+     *  click and the universal (?) affordance both report through here.
+     *  Coordinates anchor the popover near the trigger. */
+    onshowinfo?: (bit: number, x: number, y: number) => void;
   }
 
   let {
@@ -30,6 +38,8 @@
     invertFuseBits,
     onchange,
     isSingleCard = false,
+    dirtyMask = 0,
+    onshowinfo,
   }: Props = $props();
 
   /** Reference mode: no value exists — schema renders, values do not. */
@@ -80,6 +90,27 @@
     const newValue = value ^ (1 << bit);
     onchange(newValue);
   }
+
+  /** Report a documentation request for a bit, anchored at the triggering
+   *  element's position (or the mouse event coordinates when available). */
+  function requestInfo(bit: number, e: MouseEvent | KeyboardEvent) {
+    if (!onshowinfo) return;
+    if (e instanceof MouseEvent) {
+      onshowinfo(bit, e.clientX + 8, e.clientY + 8);
+    } else {
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      onshowinfo(bit, rect.right + 8, rect.top);
+    }
+  }
+
+  /** A bit is dirty when it differs from the chip baseline. */
+  function isBitDirty(bit: number): boolean {
+    return (dirtyMask & (1 << bit)) !== 0;
+  }
+
+  /** The byte as a whole is dirty when any bit differs — drives the hex
+   *  input highlight, the byte-level summary of the same information. */
+  let byteDirty = $derived(dirtyMask !== 0);
 
   // ── Dangerous bit detection ──────────────────────────────────────────────
   // AVR: SPIEN/RSTDISBL/DWEN programmed (0) can disable programming access.
@@ -147,9 +178,12 @@
   }
 
   /** Full tooltip text for a bit cell: name, description, factory default,
-   *  state (edit mode only), danger warning. The factory default is schema
-   *  documentation and appears in both modes — a documentation position,
-   *  never a value position. */
+   *  state (edit mode only), danger warning — identity documentation in
+   *  both modes. The factory default is schema documentation and appears in
+   *  both modes — a documentation position, never a value position. State
+   *  comparison (on-chip/working/default) is popover-exclusive: it cannot
+   *  fit in a tooltip, which is what makes the two complements rather than
+   *  substitutes. */
   function bitTooltip(bit: number): string {
     const field = byteDef.fields.find((f) => f.bit === bit);
     if (!field) return "Reserved / unused";
@@ -187,6 +221,7 @@
         <input
           type="text"
           class="input text-sm font-mono px-1 py-0.5"
+          class:cfg-dirty-hex={byteDirty}
           style:width="{hexDigits + 2}ch"
           value={hexInput}
           onchange={onHexChange}
@@ -203,16 +238,18 @@
       <div class="flex flex-col items-center gap-1">
         <span class="text-xs font-mono opacity-40">{field.bit}</span>
         {#if isReference}
-          <div
+          <button
             class="bit-cell bit-indeterminate"
             title={bitTooltip(field.bit)}
-            aria-label="{field.name} bit {field.bit} — no value"
+            aria-label="{field.name} bit {field.bit} — no value, open documentation"
+            onclick={(e) => requestInfo(field.bit, e)}
           >
             –
-          </div>
+          </button>
         {:else}
           <button
             class="bit-cell {bitClass(field.bit, field.name)}"
+            class:bit-dirty={isBitDirty(field.bit)}
             onclick={() => toggleBit(field.bit)}
             title={bitTooltip(field.bit)}
             aria-label="{field.name} bit {field.bit}"
@@ -220,9 +257,15 @@
             {isBitSet(field.bit) ? "1" : "0"}
           </button>
         {/if}
-        <span class="bit-name-label" title={bitTooltip(field.bit)}>
-          {field.name}{#if isDangerousField(field.name)}<span class="text-red-500"> ⚠</span>{/if}
-        </span>
+        <button
+          class="bit-name-label bit-info-trigger"
+          class:bit-dirty-label={!isReference && isBitDirty(field.bit)}
+          title="Documentation for {field.name}"
+          aria-label="Documentation for {field.name}"
+          onclick={(e) => requestInfo(field.bit, e)}
+        >
+          {field.name}{#if isDangerousField(field.name)}<span class="text-red-500"> ⚠</span>{/if}<span class="bit-info-hint">?</span>
+        </button>
       </div>
     {/each}
   </div>
@@ -272,6 +315,35 @@
     opacity: 0.7;
   }
 
+  /* The (?) documentation trigger is chromeless — it reads as the label
+     itself, with the hint glyph appearing on hover/focus. */
+  .bit-info-trigger {
+    background: transparent;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    color: inherit;
+  }
+
+  .bit-info-trigger:hover,
+  .bit-info-trigger:focus-visible {
+    opacity: 1;
+  }
+
+  .bit-info-hint {
+    display: inline-block;
+    margin-left: 2px;
+    font-size: 9px;
+    opacity: 0.35;
+    transition: opacity 0.15s;
+    vertical-align: super;
+  }
+
+  .bit-info-trigger:hover .bit-info-hint,
+  .bit-info-trigger:focus-visible .bit-info-hint {
+    opacity: 0.9;
+  }
+
   .bit-grid-wide .bit-name-label {
     font-size: 9px;
   }
@@ -301,12 +373,25 @@
     cursor: default;
   }
 
+  /* Dirty (differs from the chip baseline) — amber overlay in the hex
+     viewer's pending-edit visual language. The base state color is
+     preserved: amber marks the diff, blue/red/slate keep their meaning. */
+  .bit-dirty {
+    border-color: rgb(245 158 11) !important;
+    box-shadow: 0 0 0 1.5px rgb(245 158 11 / 0.55);
+  }
+
+  .bit-dirty-label {
+    color: rgb(217 119 6);
+    opacity: 1;
+    font-weight: 600;
+  }
+
   .bit-indeterminate {
     background: transparent;
     border-color: rgb(100 116 139 / 0.25);
     border-style: dashed;
     color: rgb(100 116 139 / 0.5);
-    cursor: default;
   }
 
   .bit-cell:hover:not(.bit-reserved):not(.bit-indeterminate) {

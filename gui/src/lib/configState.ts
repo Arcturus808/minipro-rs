@@ -5,6 +5,7 @@
 // dimensions, never a linear state list.
 
 import type { ConfigData, FuseValue } from "./stores/operations";
+import type { FuseConfigDef } from "./stores/device";
 
 // ── Baseline provenance ────────────────────────────────────────────────────
 //
@@ -156,4 +157,222 @@ export function mergeReadIntoSchemaOrder(
     calibration: read.calibration,
     element_size: read.element_size,
   };
+}
+
+// ── Dirty tracking (Phase 1b) ──────────────────────────────────────────────
+//
+// The dirty mask is working XOR baseline, derived from data — never event
+// history — so reverting a bit un-dirties it. It exists only against a
+// chip-read baseline: with no baseline there is nothing to diverge from,
+// and the write gate's strong form already carries that meaning. The mask
+// serves display (highlighting, dirty count), the diff-view write
+// confirmation, and precision danger warnings — never byte composition:
+// fuse writes are byte-atomic and the complete working image is always
+// written wholesale regardless of how few bits are dirty.
+
+export interface BitChange {
+  section: "fuse" | "lock";
+  /** Positional index within the section's schema order — the same join
+   *  the decoder uses for fuseBitDefs byte lookup. */
+  byteIndex: number;
+  /** Schema name of the byte (e.g. "low", "high", "lock"). */
+  byteName: string;
+  bit: number;
+  /** Baseline bit value (0/1). */
+  from: number;
+  /** Working bit value (0/1). */
+  to: number;
+}
+
+export interface ConfigDiff {
+  /** Per-bit changes in schema order: fuse bytes then lock bytes, bits
+   *  MSB-first within each byte. */
+  changes: BitChange[];
+  /** Per-byte XOR masks keyed positionally — the highlight lookup for
+   *  decoder cells (bit dirty iff mask & (1 << bit)) and hex inputs
+   *  (byte dirty iff mask !== 0). Index matches the schema order of the
+   *  working image's section arrays. */
+  xorFuse: number[];
+  xorLock: number[];
+  /** Total changed bits across both sections. */
+  count: number;
+}
+
+function diffSection(
+  base: FuseValue[],
+  work: FuseValue[],
+  section: "fuse" | "lock",
+): { changes: BitChange[]; xor: number[] } {
+  const changes: BitChange[] = [];
+  const xor: number[] = [];
+  for (let i = 0; i < work.length; i++) {
+    const b = base[i];
+    const w = work[i];
+    // Structural mismatches are degenerate — images of one schema never
+    // differ in length in practice. A missing baseline byte diffs as zero
+    // rather than hallucinating changes; the equality helper already treats
+    // the images as unequal overall in that case.
+    const mask = b ? (b.value ^ w.value) : 0;
+    xor.push(mask);
+    if (!b) continue;
+    for (let bit = 15; bit >= 0; bit--) {
+      if (mask & (1 << bit)) {
+        changes.push({
+          section,
+          byteIndex: i,
+          byteName: w.name,
+          bit,
+          from: (b.value >> bit) & 1,
+          to: (w.value >> bit) & 1,
+        });
+      }
+    }
+  }
+  return { changes, xor };
+}
+
+/** Compute the dirty mask and per-bit change list of a working image
+ *  against a baseline. Caller gates on baseline provenance — this function
+ *  is neutral and compares whatever two images it is given. */
+export function diffConfigImages(baseline: ConfigData, working: ConfigData): ConfigDiff {
+  const f = diffSection(baseline.cfg_fuses, working.cfg_fuses, "fuse");
+  const l = diffSection(baseline.lock_bits, working.lock_bits, "lock");
+  return {
+    changes: [...f.changes, ...l.changes],
+    xorFuse: f.xor,
+    xorLock: l.xor,
+    count: f.changes.length + l.changes.length,
+  };
+}
+
+// ── Dangerous-bit classification ───────────────────────────────────────────
+//
+// Name-keyed, shared by the decoder's cell coloring, the diff-view danger
+// grouping, and the popover's risk section. "Dangerous" means a wrong value
+// can disable programming access or block readback — the bricking vector
+// family. The dangerous *direction* varies by bit (programming RSTDISBL
+// kills ISP; unprogramming SPIEN does), so classification warns on the bit
+// itself and the recovery text describes the risky transition.
+
+const DANGEROUS_BIT_NAMES = new Set([
+  // AVR
+  "RSTDISBL",
+  "DWEN",
+  "SPIEN",
+  "OCDEN",
+  "JTAGEN",
+  // PIC
+  "LVP",
+  "WRTC",
+  "CP",
+  "CPD",
+  "DEBUG",
+]);
+
+export function isDangerousBit(fieldName: string): boolean {
+  return DANGEROUS_BIT_NAMES.has(fieldName.toUpperCase());
+}
+
+/** Recovery implication for a dangerous bit — the plain-language cost of
+ *  getting it wrong, phrased for the risky transition. Conservative and
+ *  family-generic where the exact mechanism varies across parts. */
+export function dangerRecoveryText(fieldName: string): string | null {
+  switch (fieldName.toUpperCase()) {
+    case "RSTDISBL":
+      return "Programming RSTDISBL disables the external reset pin — serial programming becomes impossible and recovery requires high-voltage programming.";
+    case "DWEN":
+      return "Programming DWEN routes the reset pin to debugWIRE and disables ISP — recovery requires a debugWIRE-capable tool or high-voltage programming.";
+    case "SPIEN":
+      return "Unprogramming SPIEN disables serial ISP programming entirely — the chip becomes unreachable except by high-voltage parallel programming.";
+    case "OCDEN":
+      return "OCDEN enables on-chip debug circuitry that can conflict with programming access — recovery may require high-voltage programming.";
+    case "JTAGEN":
+      return "JTAGEN enables the JTAG interface on pins shared with programming — a wrong combination can interfere with ISP access.";
+    case "LVP":
+      return "Clearing LVP disables low-voltage serial programming — recovery requires high-voltage parallel programming.";
+    case "WRTC":
+      return "WRTC write-protects the configuration words themselves — once cleared, config can no longer be rewritten without a full erase.";
+    case "CP":
+    case "CPD":
+      return "Code protection blocks readback and reprogramming of the protected region — recovery requires a full chip erase.";
+    case "DEBUG":
+      return "DEBUG enables the in-circuit debugger mode and can disable normal programming access — recovery may require a full erase or high-voltage programming.";
+    default:
+      return null;
+  }
+}
+
+// ── Write-review construction (Phase 1b) ───────────────────────────────────
+//
+// The baseline-backed write confirmation is a diff review: only changed
+// bits, as named field: old → new lines, dangerous changes grouped at the
+// top. This is the precision replacement for the legacy presence-based
+// dangerous-fuse warning — a dangerous bit appears here only when its value
+// actually differs from baseline, so AVR users stop seeing the cry-wolf
+// warning on every write. Composition is unaffected: the complete working
+// image is written wholesale; this structure is review-only.
+
+export interface WriteReviewLine {
+  section: "fuse" | "lock";
+  byteIndex: number;
+  /** Schema byte name (e.g. "low") — the byte-level locator. */
+  byteName: string;
+  bit: number;
+  /** Bit-field name from the decoder definitions, or null when the byte
+   *  has no bit definitions — the UI falls back to "bit N" labeling. */
+  fieldName: string | null;
+  /** Plain-language hardware effect from the decoder definitions. */
+  description: string | null;
+  dangerous: boolean;
+  /** Recovery implication for dangerous bits, null otherwise. */
+  recovery: string | null;
+  /** Semantic value labels — Programmed/Unprogrammed for inverted (AVR)
+   *  bits, 1/0 otherwise. */
+  fromLabel: string;
+  toLabel: string;
+}
+
+export interface WriteReview {
+  /** Dangerous changes first — the bits that can cost programming access. */
+  dangerous: WriteReviewLine[];
+  normal: WriteReviewLine[];
+  totalBits: number;
+}
+
+function bitLabel(raw: number, invert: boolean): string {
+  if (invert) return raw === 0 ? "Programmed" : "Unprogrammed";
+  return String(raw);
+}
+
+/** Build the write-review structure from a computed diff. Pure — the
+ *  modal renders this verbatim. Bit-field names and descriptions join
+ *  positionally with the decoder definitions, the same join the decoder
+ *  cards use. */
+export function buildWriteReview(
+  diff: ConfigDiff,
+  defs: FuseConfigDef | null,
+  invertFuseBits: boolean,
+): WriteReview {
+  const dangerous: WriteReviewLine[] = [];
+  const normal: WriteReviewLine[] = [];
+  for (const c of diff.changes) {
+    const byteDef = defs
+      ? (c.section === "fuse" ? defs.fuse_bytes : defs.lock_bytes)[c.byteIndex]
+      : undefined;
+    const field = byteDef?.fields.find((f) => f.bit === c.bit) ?? null;
+    const line: WriteReviewLine = {
+      section: c.section,
+      byteIndex: c.byteIndex,
+      byteName: c.byteName,
+      bit: c.bit,
+      fieldName: field?.name ?? null,
+      description: field?.description ?? null,
+      dangerous: field ? isDangerousBit(field.name) : false,
+      recovery: field ? dangerRecoveryText(field.name) : null,
+      fromLabel: bitLabel(c.from, invertFuseBits),
+      toLabel: bitLabel(c.to, invertFuseBits),
+    };
+    (line.dangerous ? dangerous : normal).push(line);
+  }
+  return { dangerous, normal, totalBits: diff.count };
 }
