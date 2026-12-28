@@ -1502,7 +1502,7 @@ OUT-OF-MASK bits from the fresh pre-write read when the family is
 validated (`rmw_sourcing_enabled`), falling back to upstream fill-1s
 otherwise.
 
-**Enablement status: AVR enabled, everything else gated.** The enablement
+**Enablement status: AVR and PIC enabled, other families gated.** The enablement
 criterion is empirical read stability — out-of-mask bits must read
 deterministically, or RMW would write noise into unknown territory.
 Validated on real hardware (T48 + ATtiny85V, avr_6 config): repeated raw
@@ -1515,7 +1515,18 @@ unprogramming write (producing the write-incomplete report), and cleared
 only via chip erase. The AVR fuse read/write protocol path is
 byte-identical across all `avr_*` configs (element counts/sizes only
 differ), so the validation covers the family; PIC and at89 remain on
-fill-1s pending their own hardware passes. The validation tool is
+fill-1s pending their own hardware passes. The validation was extended
+(2026-12) to a second AVR config (ATMEGA328P / avr_11 — including an
+organic two-bit one-way mismatch from the chip's pre-programmed BLB bits
+and a correct 10-bit drift report after a behind-the-panel erase, which
+also established that the T48 erase sequence rewrites AVR fuse bytes to
+factory values) and to PIC (PIC12F508 / pic_6 — deterministic reads,
+bidirectionally rewritable config bits with no reachable one-way
+semantics, config writes proven surgical: program memory byte-identical
+across config writes in either direction; CP activation does not disturb
+config readback; drift detection correct through the hex-only fallback
+panel), and `pic_*` enabled family-wide on the same shared-protocol
+grounds. The validation tool is
 `crates/minipro-core/examples/fuse_probe.rs` — raw section reads/writes
 with no normalization — and the validation matrix lives in the ROADMAP
 Phase 2 verification spec: write-then-verify, drift (erase behind the
