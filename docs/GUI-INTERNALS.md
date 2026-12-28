@@ -1377,6 +1377,74 @@ SPI-NOR status-register panel and the no-config empty state share the same
 lower surface; the hex viewer only renders for buffer-oriented operations
 (read/write/verify/erase/blank-check/chip-id).
 
+### Phase 1b: dirty tracking, diff review, bit popover, reselection guard
+
+**The dirty mask is data-derived, never event-derived** — `configDiff` in
+`App.svelte` is `diffConfigImages(baseline, working)` recomputed
+reactively, so reverting a bit (by hand or via Revert Changes) un-dirties
+it with no history tracking anywhere. It exists only against a chip-read
+baseline: with no baseline there is nothing to diverge from, and the write
+gate's strong form already carries that meaning. The mask serves display
+(decoder cell rings, amber bit-name labels, amber hex inputs — the hex
+viewer's `#fef3c7`/`#92400e` pending-edit language, in the shared
+`.cfg-dirty-hex` utility in `app.css`), the revert action (enabled exactly
+when dirty), the diff review, and danger warnings — **never byte
+composition**: fuse writes are byte-atomic, the complete working image is
+always written wholesale regardless of how few bits are dirty, and any
+bit-merging/RMW write path would silently break the defaults workflow.
+
+**The diff-view write confirmation** (`buildWriteReview` in
+`configState.ts`, pure and vitest-covered) replaces the legacy
+presence-based dangerous-fuse warning — the cry-wolf regression test is
+load-bearing: a dangerous bit may produce a warning only when its value
+actually differs from baseline, never because a dangerous-capable field
+exists in the device definition. Only changed bits render, as named
+`field: old → new` lines (semantic Programmed/Unprogrammed labels for
+inverted-bit families), dangerous changes grouped at the top with per-bit
+recovery implications (`dangerRecoveryText`). Bit-field names and
+descriptions join positionally with `fuseBitDefs` — the same positional
+join the decoder cards use; bytes without bit definitions degrade to
+`bit N` labeling rather than failing.
+
+**The per-bit documentation popover** (`FuseBitPopover.svelte`) is the
+interactive-datasheet surface: name/index, programmed meaning, factory
+default, hardware effect, risk and recovery implications, and the
+three-value on-chip/working/default display once those values exist —
+each row renders only when the value actually exists (the
+documentation-vs-value positional discipline applies inside the popover
+too). Two entries open the same popover: clicking a reference-mode cell
+(those cells are real buttons — focusable information triggers, never
+edit controls, per the spec's keyboard rule) and the universal (?)
+affordance on every bit-name label, subtle at rest so it is discoverable
+without hover-hunting. In edit mode the cells keep their full hover
+tooltips (identity documentation: name, description, factory default,
+danger) — native tooltips are dwell-gated, so burst editing never
+triggers them and a lingering hover is the uncertainty they serve; the
+popover remains the canonical complete-documentation entry, the two
+being complements because the three-value display and recovery prose
+cannot fit in a tooltip at all. In reference mode the popover ends in the executable hint with
+inline Read/Load-defaults buttons: initialization is always an explicit
+act, never a side effect of seeking documentation. Positioning is fixed
+at the trigger coordinates with viewport clamping and a transparent
+full-viewport backdrop for outside-click dismissal — semi-modal by
+design; it does not track panel scrolling.
+
+**The device-reselection dirty-loss guard** intercepts every selection
+path (DeviceSelector list/arrows/siblings/deselect, IdentifyResults
+select/deselect, the panel's own identify-unknown-IC deselect) through a
+`guardSelectionChange` prop chain into `requestDeviceChange` in
+`App.svelte`. The prompt is warranted exactly when the working image is
+non-re-derivable user work: divergent from the chip baseline
+(`configDiff.count > 0`), or — with no chip baseline — divergent from
+the factory template (edited draft; an unedited template is one-click
+re-derivable and not user work). Clean images and unedited drafts pass
+without prompting. Arrow-key list navigation routes through the same
+gate, so browsing away while dirty prompts once — canceling vetoes the
+selection change entirely. `reloadDatabase` deliberately bypasses the
+guard: a database swap reinitializes everything regardless. The reset
+itself still happens in the post-change `$effect.pre`; the guard works
+by vetoing the change before it happens, not by intercepting the reset.
+
 ### Fuse bit decoder
 
 The config panel shows a bit-level fuse decoder (`FuseBitDecoder.svelte`) when

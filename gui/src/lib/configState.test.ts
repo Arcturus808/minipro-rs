@@ -6,6 +6,10 @@ import {
   resolveReadArrival,
   seedWorkingFromDefaults,
   mergeReadIntoSchemaOrder,
+  diffConfigImages,
+  buildWriteReview,
+  isDangerousBit,
+  dangerRecoveryText,
   NO_BASELINE,
   type BaselineState,
 } from "./configState";
@@ -185,5 +189,235 @@ describe("mergeReadIntoSchemaOrder", () => {
     expect(merged.cfg_fuses.map((f) => f.value)).toEqual([0x11, 0xdf, 0xff]);
     // LOCK missing from read: falls back (schema default 0xff)
     expect(merged.lock_bits[0].value).toBe(0xff);
+  });
+});
+
+// ── Phase 1b: dirty tracking ───────────────────────────────────────────────
+
+describe("diffConfigImages", () => {
+  function img(fuseValues: number[], lockValues: number[] = []): ConfigData {
+    return {
+      cfg_fuses: fuseValues.map((v, i) => ({ name: `fuse${i}`, value: v })),
+      lock_bits: lockValues.map((v, i) => ({ name: `lock${i}`, value: v })),
+      user_fuses: [],
+      calibration: [],
+      element_size: 8,
+    };
+  }
+
+  it("identical images produce an empty diff", () => {
+    const a = img([0x62, 0x9f], [0xff]);
+    const d = diffConfigImages(a, img([0x62, 0x9f], [0xff]));
+    expect(d.count).toBe(0);
+    expect(d.changes).toEqual([]);
+    expect(d.xorFuse).toEqual([0, 0]);
+    expect(d.xorLock).toEqual([0]);
+  });
+
+  it("a single bit flip yields exactly one correctly-described change", () => {
+    const base = img([0x62]);
+    const work = img([0x72]); // bit 4 flipped 0 -> 1
+    const d = diffConfigImages(base, work);
+    expect(d.count).toBe(1);
+    expect(d.changes).toEqual([
+      { section: "fuse", byteIndex: 0, byteName: "fuse0", bit: 4, from: 0, to: 1 },
+    ]);
+    expect(d.xorFuse[0]).toBe(0x10);
+  });
+
+  it("bit ordering is MSB-first within a byte", () => {
+    const base = img([0x00]);
+    const work = img([0x11]); // bits 4 and 0 set
+    const d = diffConfigImages(base, work);
+    expect(d.changes.map((c) => c.bit)).toEqual([4, 0]);
+  });
+
+  it("changes span fuse and lock sections in schema order", () => {
+    const base = img([0xff, 0xff], [0xff]);
+    const work = img([0xfe, 0xff], [0xfd]); // fuse0 bit0, lock0 bit1 cleared
+    const d = diffConfigImages(base, work);
+    expect(d.count).toBe(2);
+    expect(d.changes[0]).toMatchObject({ section: "fuse", byteIndex: 0, bit: 0, from: 1, to: 0 });
+    expect(d.changes[1]).toMatchObject({ section: "lock", byteIndex: 0, bit: 1, from: 1, to: 0 });
+    expect(d.xorLock[0]).toBe(0x02);
+  });
+
+  it("reverting edits empties the diff — dirty is data-derived, not event-derived", () => {
+    const base = img([0x62, 0x9f]);
+    const work = img([0x72, 0x8f]);
+    expect(diffConfigImages(base, work).count).toBe(2);
+    // Revert: copy baseline values back into the working image
+    work.cfg_fuses[0].value = 0x62;
+    work.cfg_fuses[1].value = 0x9f;
+    expect(diffConfigImages(base, work).count).toBe(0);
+  });
+
+  it("toggling a bit twice returns to clean without any history", () => {
+    const base = img([0x62]);
+    const work = img([0x62]);
+    work.cfg_fuses[0].value ^= 0x10;
+    expect(diffConfigImages(base, work).count).toBe(1);
+    work.cfg_fuses[0].value ^= 0x10;
+    expect(diffConfigImages(base, work).count).toBe(0);
+  });
+
+  it("wide config words diff upper bits (PIC 12/14/16-bit words)", () => {
+    const base = img([0xffff]);
+    const work = img([0x7fff]); // bit 15 cleared
+    const d = diffConfigImages(base, work);
+    expect(d.count).toBe(1);
+    expect(d.changes[0]).toMatchObject({ bit: 15, from: 1, to: 0 });
+  });
+
+  it("missing baseline byte diffs as zero-mask rather than hallucinating", () => {
+    const base = img([]);
+    const work = img([0xff]);
+    const d = diffConfigImages(base, work);
+    expect(d.count).toBe(0);
+    expect(d.xorFuse).toEqual([0]);
+  });
+
+  it("user_fuses and calibration do not participate in the diff", () => {
+    const base = img([0x62]);
+    const work = img([0x62]);
+    base.user_fuses = [1, 2];
+    work.user_fuses = [3, 4];
+    expect(diffConfigImages(base, work).count).toBe(0);
+  });
+});
+
+describe("dangerous-bit classification", () => {
+  it("classifies the AVR bricking-vector bits", () => {
+    for (const n of ["RSTDISBL", "DWEN", "SPIEN", "OCDEN", "JTAGEN"]) {
+      expect(isDangerousBit(n)).toBe(true);
+    }
+  });
+
+  it("classifies the PIC protection bits", () => {
+    for (const n of ["LVP", "WRTC", "CP", "CPD", "DEBUG"]) {
+      expect(isDangerousBit(n)).toBe(true);
+    }
+  });
+
+  it("is case-insensitive and negative for ordinary bits", () => {
+    expect(isDangerousBit("spien")).toBe(true);
+    expect(isDangerousBit("CKSEL0")).toBe(false);
+    expect(isDangerousBit("SUT0")).toBe(false);
+    expect(isDangerousBit("LB0")).toBe(false);
+  });
+
+  it("recovery text exists for every classified bit and is null otherwise", () => {
+    for (const n of ["RSTDISBL", "DWEN", "SPIEN", "OCDEN", "JTAGEN", "LVP", "WRTC", "CP", "CPD", "DEBUG"]) {
+      expect(dangerRecoveryText(n)).toBeTruthy();
+    }
+    expect(dangerRecoveryText("CKSEL0")).toBeNull();
+  });
+});
+
+// ── Phase 1b: write-review construction ────────────────────────────────────
+
+describe("buildWriteReview", () => {
+  const defs: import("./stores/device").FuseConfigDef = {
+    fuse_bytes: [
+      {
+        name: "low",
+        width: 8,
+        fields: [
+          { name: "SUT0", description: "Start-up time bit 0", bit: 4 },
+          { name: "CKSEL0", description: "Clock select bit 0", bit: 0 },
+        ],
+      },
+      {
+        name: "high",
+        width: 8,
+        fields: [
+          { name: "RSTDISBL", description: "External reset disable", bit: 7 },
+          { name: "SPIEN", description: "Enable serial programming", bit: 5 },
+        ],
+      },
+    ],
+    lock_bytes: [
+      {
+        name: "lock",
+        width: 8,
+        fields: [{ name: "LB0", description: "Lock bit 0", bit: 0 }],
+      },
+    ],
+  };
+
+  function img(fuseValues: number[], lockValues: number[] = []): ConfigData {
+    return {
+      cfg_fuses: fuseValues.map((v, i) => ({ name: `fuse${i}`, value: v })),
+      lock_bits: lockValues.map((v, i) => ({ name: `lock${i}`, value: v })),
+      user_fuses: [],
+      calibration: [],
+      element_size: 8,
+    };
+  }
+
+  it("names changed bits from the decoder definitions, MSB-first", () => {
+    // fuse0 bit4 (SUT0) flips, fuse1 bit7 (RSTDISBL) flips
+    const diff = diffConfigImages(img([0x00, 0x80]), img([0x10, 0x00]));
+    const review = buildWriteReview(diff, defs, true);
+    expect(review.totalBits).toBe(2);
+    // dangerous group first: RSTDISBL
+    expect(review.dangerous).toHaveLength(1);
+    expect(review.dangerous[0]).toMatchObject({
+      fieldName: "RSTDISBL",
+      description: "External reset disable",
+      byteIndex: 1,
+      bit: 7,
+    });
+    expect(review.normal).toHaveLength(1);
+    expect(review.normal[0]).toMatchObject({ fieldName: "SUT0", bit: 4 });
+  });
+
+  it("AVR labels are semantic — Programmed/Unprogrammed in the right direction", () => {
+    // RSTDISBL bit7: baseline 1 (unprogrammed), working 0 (programmed)
+    const diff = diffConfigImages(img([0x00, 0x80]), img([0x00, 0x00]));
+    const review = buildWriteReview(diff, defs, true);
+    expect(review.dangerous[0].fromLabel).toBe("Unprogrammed");
+    expect(review.dangerous[0].toLabel).toBe("Programmed");
+  });
+
+  it("non-inverted labels are plain 1/0", () => {
+    const diff = diffConfigImages(img([0x00]), img([0x10]));
+    const review = buildWriteReview(diff, defs, false);
+    expect(review.normal[0].fromLabel).toBe("0");
+    expect(review.normal[0].toLabel).toBe("1");
+  });
+
+  it("dangerous lines carry recovery implications, normal lines do not", () => {
+    const diff = diffConfigImages(img([0x00, 0x80]), img([0x10, 0x00]));
+    const review = buildWriteReview(diff, defs, true);
+    expect(review.dangerous[0].recovery).toContain("high-voltage programming");
+    expect(review.normal[0].recovery).toBeNull();
+  });
+
+  it("precision: an unchanged dangerous bit produces no warning at all", () => {
+    // RSTDISBL present in the device but unchanged — only SUT0 flips.
+    // This is the cry-wolf regression test: presence must not warn.
+    const diff = diffConfigImages(img([0x00, 0x80]), img([0x10, 0x80]));
+    const review = buildWriteReview(diff, defs, true);
+    expect(review.dangerous).toHaveLength(0);
+    expect(review.normal).toHaveLength(1);
+  });
+
+  it("missing bit definitions degrade to null field names, not errors", () => {
+    const diff = diffConfigImages(img([0x00]), img([0x01]));
+    const review = buildWriteReview(diff, null, true);
+    expect(review.normal[0].fieldName).toBeNull();
+    expect(review.normal[0].description).toBeNull();
+    expect(review.normal[0].dangerous).toBe(false);
+  });
+
+  it("lock-bit changes join against lock definitions", () => {
+    const diff = diffConfigImages(img([0x00], [0xff]), img([0x00], [0xfe]));
+    const review = buildWriteReview(diff, defs, true);
+    expect(review.normal[0]).toMatchObject({
+      section: "lock",
+      fieldName: "LB0",
+      byteIndex: 0,
+    });
   });
 });

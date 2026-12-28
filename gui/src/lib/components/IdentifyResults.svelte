@@ -2,7 +2,12 @@
   import { selectedDevice, deselectDevice, favorites, toggleFavorite } from "../stores/device";
   import { clearIdentifyResultsContents, type IdentifyResult } from "../stores/operations";
 
-  let { results }: { results: IdentifyResult[] } = $props();
+  let { results, guardSelectionChange }: { results: IdentifyResult[]; guardSelectionChange?: (action: () => void) => void } = $props();
+
+  function guard(action: () => void) {
+    if (guardSelectionChange) guardSelectionChange(action);
+    else action();
+  }
 
   let passCount = $derived(results.filter((r) => r.pass).length);
   let failCount = $derived(results.length - passCount);
@@ -11,9 +16,13 @@
   let favNames = $derived(new Set($favorites.map((f) => f.name)));
   let matches = $derived(results.filter((r) => r.pass));
 
-  async function onSelect(name: string) {
-    const { selectDevice } = await import("../stores/device");
-    await selectDevice(name);
+  function onSelect(name: string) {
+    guard(() => {
+      void (async () => {
+        const { selectDevice } = await import("../stores/device");
+        await selectDevice(name);
+      })();
+    });
   }
 </script>
 
@@ -99,7 +108,7 @@
                 {#if selectedName === r.name}
                   <button
                     class="text-xs px-2.5 py-1 text-primary-500 font-medium hover:underline transition-opacity opacity-80 hover:opacity-100"
-                    onclick={() => deselectDevice()}
+                    onclick={() => guard(() => void deselectDevice())}
                     title="Deselect this device"
                   >✓ Selected</button>
                 {:else}
