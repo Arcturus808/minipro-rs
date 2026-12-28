@@ -1465,18 +1465,22 @@ mod tests {
     // ── rmw_sourcing_enabled ─────────────────────────────────────────────
 
     #[test]
-    fn test_rmw_enabled_for_avr_family() {
-        // Validated on hardware (T48 + ATtiny85V / avr_6): deterministic
-        // out-of-mask reads, same-transaction readback reflects writes.
+    fn test_rmw_enabled_for_validated_families() {
+        // AVR validated on hardware (T48 + ATtiny85V / avr_6, ATMEGA328P /
+        // avr_11): deterministic out-of-mask reads, same-transaction
+        // readback reflects writes, one-way lock-bit mismatch confirmed.
         assert!(rmw_sourcing_enabled("avr_6"));
         assert!(rmw_sourcing_enabled("avr_11"));
+        // PIC validated on hardware (T48 + PIC12F508 / pic_6):
+        // deterministic reads, bidirectional rewrites, surgical config
+        // writes that leave program memory untouched.
+        assert!(rmw_sourcing_enabled("pic_6"));
+        assert!(rmw_sourcing_enabled("pic_13"));
     }
 
     #[test]
     fn test_rmw_disabled_for_unvalidated_families() {
-        // PIC and at89 keep fill-1s until their own readback validation.
-        assert!(!rmw_sourcing_enabled("pic_13"));
-        assert!(!rmw_sourcing_enabled("pic_11"));
+        // at89 and anything unknown keep fill-1s until validation.
         assert!(!rmw_sourcing_enabled("at89_1"));
         assert!(!rmw_sourcing_enabled(""));
     }
@@ -2299,15 +2303,26 @@ fn write_fuse_sections(
 /// schema doesn't expose. Unvalidated families keep fill-1s, matching
 /// upstream avrdude-era practice.
 pub fn rmw_sourcing_enabled(config_name: &str) -> bool {
-    // AVR family: validated on real hardware (T48 + ATtiny85V, avr_6).
-    // Raw out-of-mask bits read deterministically across repeated reads
-    // (4/4 identical), same-transaction readback reflects newly written
-    // fuse state, and lock bits confirmed one-way as documented. The
-    // fuse read/write protocol path is byte-identical across all avr_*
-    // configs — only element counts and sizes differ — so the stability
-    // property validated on avr_6 covers the family. PIC and other
-    // families remain on fill-1s pending their own validation.
-    config_name.starts_with("avr_")
+    // AVR family: validated on real hardware (T48 + ATtiny85V / avr_6 and
+    // ATMEGA328P / avr_11). Raw out-of-mask bits read deterministically
+    // across repeated reads, same-transaction readback reflects newly
+    // written fuse state, and lock bits confirmed one-way as documented
+    // (BLB bits on the 328P organically refused an unprogramming write,
+    // producing the expected multi-bit mismatch report). The fuse
+    // read/write protocol path is byte-identical across all avr_* configs.
+    //
+    // PIC family: validated on real hardware (T48 + PIC12F508 / pic_6).
+    // Raw out-of-mask bits read deterministically, same-transaction
+    // readback reflects writes, config bits freely rewritable in both
+    // directions (no one-way semantics within reach of the implemented
+    // mask), config writes confirmed surgical — program memory content
+    // undisturbed across config writes in either direction — and CP-bit
+    // activation does not disturb config readback. The config read/write
+    // protocol path is shared across pic_* configs; element width is
+    // uniform (2-byte words, compare-mask constrained).
+    //
+    // Other families (at89 etc.) remain on fill-1s pending validation.
+    config_name.starts_with("avr_") || config_name.starts_with("pic_")
 }
 
 /// Construct the final write value for one fuse element.

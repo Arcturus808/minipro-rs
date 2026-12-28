@@ -93,6 +93,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!("cfg  raw: {cfg}");
     println!("lock raw: {lock}");
+    match operations::read_chip_calibration(&mut handle) {
+        Ok(b) if !b.is_empty() => println!("calibytes: {:02x?}", b),
+        Ok(_) => println!("calibytes: (none)"),
+        Err(e) => println!("calibytes: err: {e}"),
+    }
 
     if let (Some(which), Some(bytes)) = (section.as_deref(), write_bytes) {
         let (ft, len, count) = match which {

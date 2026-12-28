@@ -5,6 +5,62 @@ requirements. Extracted from AGENTS.md — check here before touching related
 code; several fixes document upstream C minipro behavior that must be
 preserved.
 
+## PIC OSCCAL calibration machinery is invented and misaimed — displays memory word 0 as calibration data (documented, unfixed)
+
+The `read_osccal`/`write_osccal` pair (introduced in a 2026-06 feature
+commit as "preserve OSCCAL calibration on PIC erase/write") has **no
+upstream counterpart at all**: upstream C minipro parses the `osccal_save`
+config attribute into dead data — nothing in upstream ever reads it — and
+upstream's only real calibration path is a dedicated firmware command
+(`TL866IIPLUS_READ_CALIBRATION`, which upstream doesn't even map for the
+T48). The invented implementation computes the OSCCAL location as
+`code_memory_size / word_size` — for PIC12F508 (pic_6) that is 1022/2 =
+511, one past the last valid word index (0–510) — and the out-of-range
+block read returns memory word 0's content (address-wrap or clamp inside
+the firmware). Proven by controlled experiment (T48 + factory PIC12F508,
+2026-12): the bytes returned as "calibration" track memory word 0 exactly
+(word 0 = 0x0a00 → calibytes `00 0a`; word 0 = 0x0abc → `bc 0a`; blank →
+`ff 0f`). Consequences:
+
+- The GUI config panel's **CALIBRATION BYTES display presents program
+  memory content as if it were factory calibration data** — a provenance
+  lie for any chip whose flash is programmed.
+- The erase/write-time OSCCAL save/restore round-trip reads and rewrites
+  the same wrong location, so it preserves nothing real — at best a
+  no-op, at worst it writes program-memory content back over itself in
+  ways that interact badly with partial writes.
+- Even the premise is shaky for this chip class: the real factory OSCCAL
+  on baseline PICs lives at the last implemented memory word (0x2FF on
+  the 12F508's real 768-word flash), which the database memory map
+  (511 words) does not even cover — so a correct implementation needs
+  database-level investigation, not just an off-by-one fix.
+
+**Status:** documented 2026-12, fix deferred as its own task. The honest
+fix is likely removal of the invented machinery (and the misleading
+display) rather than repair — decide after checking whether any device in
+the catalog actually exposes usable calibration data through the memory
+map. Do not "fix" the address computation blindly: an in-range-but-wrong
+address is worse than a demonstrably-wrong one.
+
+## T48/XGPro erase rewrites AVR fuse bytes to factory values (hardware behavior, documented)
+
+Canonical AVR chip erase does not touch fuse bits — but the T48 erase
+sequence (firmware command, which takes the fuse count as a parameter)
+rewrites the fuse bytes to factory-default values as part of the
+operation. Proven on real hardware (ATMEGA328P, 2026-12): pre-erase fuses
+`FF/D6/FD` read post-erase as `62/DF/F9`-class factory values, while lock
+bits clear as canonically expected. This is upstream-compatible behavior
+(the fuse count passed to the erase command exists in upstream's protocol
+for this purpose), not a minipro-rs invention. Practical consequences:
+
+- **Erase invalidates chip configuration state beyond flash content** —
+  the config panel's pre-write drift detection correctly reports this
+  (validated: erase behind the panel's baseline produced a drift abort
+  with the exact 10-bit count across all four bytes).
+- Restoring a chip after erase requires rewriting fuses and lock bits,
+  not only flash/EEPROM — order: flash, EEPROM, fuses, lock bits last
+  (lock bits are one-way toward programmed).
+
 ## XGecu CRC-32 is not zlib CRC-32 — no final complement (fixed)
 
 Upstream `crc_32()` (in `minipro.c`) is a reflected CRC-32 with a
