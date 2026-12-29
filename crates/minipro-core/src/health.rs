@@ -112,53 +112,6 @@ const REGION_SIZE: usize = 4096;
 /// Minimum unstable bytes before periodicity analysis is attempted.
 const MIN_PERIODIC_SAMPLE: usize = 8;
 
-/// Analyze a set of read passes. All buffers must be the same length.
-fn analyze(reads: &[Vec<u8>]) -> (Vec<u8>, Vec<usize>, u64, u64) {
-    let size = reads[0].len();
-    let mut consensus = vec![0u8; size];
-    let mut unstable_positions = Vec::new();
-    let mut flips_up = 0u64;
-    let mut flips_down = 0u64;
-
-    for (i, slot) in consensus.iter_mut().enumerate() {
-        // Histogram is unnecessary at this scale — count per distinct value.
-        let mut best_val = reads[0][i];
-        let mut best_count = 1usize;
-        let mut any_diff = false;
-        for r in reads.iter().skip(1) {
-            let v = r[i];
-            if v == best_val {
-                best_count += 1;
-            } else {
-                any_diff = true;
-                // Count occurrences of this challenger across all passes.
-                let count = reads.iter().filter(|rr| rr[i] == v).count();
-                if count > best_count {
-                    best_count = count;
-                    best_val = v;
-                }
-            }
-        }
-        *slot = best_val;
-        if any_diff {
-            unstable_positions.push(i);
-            // Flip direction per bit: bits where a minority pass shows the
-            // opposite of the consensus bit.
-            for r in reads {
-                let v = r[i];
-                if v == best_val {
-                    continue;
-                }
-                let minority_set = v & !best_val;
-                let minority_clear = !v & best_val;
-                flips_up += minority_set.count_ones() as u64;
-                flips_down += minority_clear.count_ones() as u64;
-            }
-        }
-    }
-    (consensus, unstable_positions, flips_up, flips_down)
-}
-
 /// Detect dominant spacing between consecutive unstable offsets.
 fn detect_periodicity(positions: &[usize]) -> Option<u32> {
     if positions.len() < MIN_PERIODIC_SAMPLE {
@@ -193,6 +146,7 @@ fn detect_periodicity(positions: &[usize]) -> Option<u32> {
 }
 
 /// Uniform-content check: `Some(0xFF)`/`Some(0x00)` if every byte is that value.
+#[cfg(test)]
 fn uniform_value(buf: &[u8]) -> Option<u8> {
     let first = *buf.first()?;
     if buf.iter().all(|&b| b == first) {
@@ -202,39 +156,153 @@ fn uniform_value(buf: &[u8]) -> Option<u8> {
     }
 }
 
-/// Build the report from raw pass data.
+/// Sparse multi-pass observation — the memory-flat equivalent of
+/// `Vec<Vec<u8>>` pass buffers.
+///
+/// The first completed pass is resident in full (it is either the output
+/// image itself or the analysis scratch). Every later pass byte-compared
+/// each block against it as the data streamed past; only blocks that
+/// *diverged* were retained. A position in a non-divergent block is
+/// therefore provably byte-identical across all passes — it cannot
+/// contribute to instability statistics and needs no storage — while
+/// positions inside divergent blocks keep exact per-pass bytes, so the
+/// majority-vote and flip-direction analysis is bit-for-bit the same
+/// computation the dense design ran.
+///
+/// Memory: O(C + divergent_volume) instead of O(passes x C). In the
+/// common stable case the divergent map is empty and cost is exactly one
+/// image — the consumer's inherent floor.
+pub(crate) struct SparsePasses {
+    /// Image size in bytes (all passes are exactly this by construction).
+    pub size: usize,
+    /// Read-block granularity divergence was tracked at.
+    pub block_size: usize,
+    /// First completed pass, full size.
+    pub pass1: Vec<u8>,
+    /// `(pass_index, block_index)` -> block bytes as read in that pass,
+    /// retained only for blocks diverging from pass 1. `pass_index` is
+    /// the compacted completed-pass index (0 = pass 1 itself, so keys
+    /// only exist for indices >= 1).
+    pub divergent: std::collections::HashMap<(usize, usize), Vec<u8>>,
+    /// Number of completed passes.
+    pub pass_count: usize,
+    /// CRC-32 of each completed pass in order.
+    pub pass_crcs: Vec<u32>,
+    /// Uniform-value signature of each completed pass in order.
+    pub pass_uniforms: Vec<Option<u8>>,
+}
+
+impl SparsePasses {
+    /// Byte value at `pos` in completed pass `pass` — pass-1 bytes stand
+    /// in for every pass that did not diverge there, which is exact:
+    /// non-divergent blocks are byte-identical by construction.
+    fn value_at(&self, pass: usize, pos: usize) -> u8 {
+        if pass > 0 {
+            if let Some(b) = self.divergent.get(&(pass, pos / self.block_size)) {
+                return b[pos % self.block_size];
+            }
+        }
+        self.pass1[pos]
+    }
+}
+
+/// Sparse counterpart of `analyze`: the same majority-vote,
+/// unstable-position, and flip-direction computation, iterating only
+/// positions where divergence is possible. Returns the consensus image
+/// (present only when instability exists — pass-1 image with unstable
+/// positions patched to majority values), sorted unstable positions, and
+/// the flip counters.
+fn analyze_sparse(sp: &SparsePasses) -> (Option<Vec<u8>>, Vec<usize>, u64, u64) {
+    let mut blocks: Vec<usize> = sp.divergent.keys().map(|&(_, b)| b).collect();
+    blocks.sort_unstable();
+    blocks.dedup();
+
+    let mut unstable_positions = Vec::new();
+    let mut patches: Vec<(usize, u8)> = Vec::new();
+    let mut flips_up = 0u64;
+    let mut flips_down = 0u64;
+
+    for &blk in &blocks {
+        let start = blk * sp.block_size;
+        let end = (start + sp.block_size).min(sp.size);
+        for pos in start..end {
+            // Identical vote logic to the dense analyzer: pass-1 seed,
+            // challenger counting across all passes.
+            let mut best_val = sp.value_at(0, pos);
+            let mut best_count = 1usize;
+            let mut any_diff = false;
+            for pass in 1..sp.pass_count {
+                let v = sp.value_at(pass, pos);
+                if v == best_val {
+                    best_count += 1;
+                } else {
+                    any_diff = true;
+                    let count = (0..sp.pass_count)
+                        .filter(|&pp| sp.value_at(pp, pos) == v)
+                        .count();
+                    if count > best_count {
+                        best_count = count;
+                        best_val = v;
+                    }
+                }
+            }
+            if any_diff {
+                unstable_positions.push(pos);
+                patches.push((pos, best_val));
+                for pass in 0..sp.pass_count {
+                    let v = sp.value_at(pass, pos);
+                    if v == best_val {
+                        continue;
+                    }
+                    flips_up += (v & !best_val).count_ones() as u64;
+                    flips_down += (!v & best_val).count_ones() as u64;
+                }
+            }
+        }
+    }
+
+    let consensus = if unstable_positions.is_empty() {
+        None
+    } else {
+        let mut img = sp.pass1.clone();
+        for (pos, v) in patches {
+            img[pos] = v;
+        }
+        Some(img)
+    };
+    (consensus, unstable_positions, flips_up, flips_down)
+}
+
+/// Build the report from sparse pass observations — identical report
+/// semantics to the dense era, memory-flat cost. `prelude_notes` are
+/// inserted at the read-pass-analysis boundary (the dense compatibility
+/// shim uses them for the length-mismatch note, a case the streaming
+/// engine cannot produce).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_report(
+pub(crate) fn build_report_sparse(
     device_name: String,
     size: usize,
     read_passes_requested: usize,
     chip_ids: Vec<u32>,
     chip_id_expected: Option<u32>,
     chip_id_errors: Vec<String>,
-    reads: Vec<Vec<u8>>,
+    sparse: &SparsePasses,
     pass_errors: Vec<String>,
     reference: Option<Vec<u8>>,
+    prelude_notes: Vec<String>,
 ) -> HealthReport {
-    let pass_crcs: Vec<u32> = reads
-        .iter()
-        .map(|r| crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC).checksum(r))
-        .collect();
+    let pass_crcs = sparse.pass_crcs.clone();
+    let pass_count = sparse.pass_count;
 
     let mut notes = Vec::new();
-    let mut consensus = None;
-    let mut unstable_bytes = 0usize;
-    let mut regions: Vec<RegionStat> = Vec::new();
-    let mut flips_up = 0u64;
-    let mut flips_down = 0u64;
-    let mut periodicity = None;
     let mut reference_mismatches = None;
 
-    // ── Chip ID analysis ────────────────────────────────────────────────
+    // -- Chip ID analysis --
     let mut unique_ids: Vec<u32> = chip_ids.clone();
     unique_ids.sort_unstable();
     unique_ids.dedup();
     if !chip_ids.is_empty() {
-        // Stuck-bus detection: 0x0 and any-width all-ones (0xFF, 0xFFFF, …)
+        // Stuck-bus detection: 0x0 and any-width all-ones (0xFF, 0xFFFF, ...)
         // are the MISO-held-low / floating-high signatures, not real IDs.
         // `(id + 1).is_power_of_two()` matches both cases at any width.
         let all_stuck = unique_ids
@@ -275,40 +343,36 @@ pub(crate) fn build_report(
         }
     }
 
-    // ── Read-pass analysis ───────────────────────────────────────────────
-    if reads.len() >= 2 {
-        // Defensive: all passes should be `size` bytes from the same device,
-        // but never index past the shortest buffer if a mid-read shortfall
-        // ever slips through.
-        let min_len = reads.iter().map(|r| r.len()).min().unwrap_or(0);
-        if min_len < size {
-            notes.push(format!(
-                "read passes returned differing lengths — comparing first {} bytes",
-                min_len
-            ));
-        }
-        let trimmed: Vec<Vec<u8>> = reads.iter().map(|r| r[..min_len].to_vec()).collect();
-        let (cons, unstable, fu, fd) = analyze(&trimmed);
+    // -- Read-pass analysis --
+    notes.extend(prelude_notes);
+    let mut consensus = None;
+    let mut unstable_bytes = 0usize;
+    let mut regions: Vec<RegionStat> = Vec::new();
+    let mut flips_up = 0u64;
+    let mut flips_down = 0u64;
+    let mut periodicity = None;
+
+    if pass_count >= 2 {
+        let (cons, unstable, fu, fd) = analyze_sparse(sparse);
         let n_unstable = unstable.len();
         flips_up = fu;
         flips_down = fd;
         unstable_bytes = n_unstable;
+        let min_len = sparse.size;
 
         if n_unstable == 0 {
             notes.push(format!(
                 "{}/{} read passes byte-identical",
-                reads.len(),
-                read_passes_requested
+                pass_count, read_passes_requested
             ));
-            if let Some(v) = uniform_value(&reads[0]) {
+            if let Some(Some(v)) = sparse.pass_uniforms.first() {
                 notes.push(format!(
                     "all reads uniform 0x{:02x} — blank chip or chip not responding",
                     v
                 ));
             }
         } else {
-            consensus = Some(cons);
-            // Region map.
+            consensus = cons;
             let mut buckets: Vec<usize> = vec![0; min_len.div_ceil(REGION_SIZE)];
             for &pos in &unstable {
                 buckets[pos / REGION_SIZE] += 1;
@@ -331,7 +395,7 @@ pub(crate) fn build_report(
                 n_unstable,
                 if n_unstable == 1 { "" } else { "s" },
                 pct,
-                reads.len()
+                pass_count
             ));
             if let Some(d) = periodicity {
                 notes.push(format!(
@@ -355,8 +419,8 @@ pub(crate) fn build_report(
                 }
             }
             // Uniform passes among the set.
-            for (idx, r) in reads.iter().enumerate() {
-                if let Some(v) = uniform_value(r) {
+            for (idx, u) in sparse.pass_uniforms.iter().enumerate() {
+                if let Some(v) = u {
                     notes.push(format!(
                         "pass {} returned all-0x{:02x} — chip stopped responding mid-test",
                         idx + 1,
@@ -368,17 +432,17 @@ pub(crate) fn build_report(
         }
     }
 
-    // ── Reference comparison ───────────────────────────────────────────
+    // -- Reference comparison --
     // Compare the *effective* image — the consensus reconstruction when
     // reads disagreed, otherwise the single consistent image — against a
     // caller-supplied reference. This catches deterministic corruption
     // that stability analysis can't (all N passes agreeing on the wrong
     // data), and answers "did I read what I meant to write?".
     if let Some(reference) = reference {
-        let image: Option<&[u8]> = match (&consensus, reads.first()) {
-            (Some(c), _) => Some(c),
-            (None, Some(r)) => Some(r.as_slice()),
-            (None, None) => None,
+        let image: Option<&[u8]> = match (&consensus, pass_count) {
+            (Some(c), _) => Some(c.as_slice()),
+            (None, n) if n >= 1 => Some(sparse.pass1.as_slice()),
+            _ => None,
         };
         if let Some(image) = image {
             let cmp_len = image.len().min(reference.len());
@@ -417,7 +481,7 @@ pub(crate) fn build_report(
         }
     }
 
-    let verdict = if reads.is_empty() && !pass_errors.is_empty() {
+    let verdict = if pass_count == 0 && !pass_errors.is_empty() {
         HealthVerdict::TransportError
     } else if unstable_bytes > 0 {
         HealthVerdict::MarginalData
@@ -425,7 +489,7 @@ pub(crate) fn build_report(
         HealthVerdict::MarginalId
     } else if reference_mismatches.unwrap_or(0) > 0 {
         HealthVerdict::ReferenceMismatch
-    } else if !pass_errors.is_empty() || reads.len() < read_passes_requested.min(2) {
+    } else if !pass_errors.is_empty() || pass_count < read_passes_requested.min(2) {
         HealthVerdict::Incomplete
     } else {
         HealthVerdict::Stable
@@ -435,7 +499,7 @@ pub(crate) fn build_report(
         device_name,
         size,
         read_passes_requested,
-        read_passes_completed: reads.len(),
+        read_passes_completed: pass_count,
         chip_ids,
         chip_id_expected,
         chip_id_errors,
@@ -451,6 +515,79 @@ pub(crate) fn build_report(
         reference_mismatches,
         verdict,
     }
+}
+
+/// Build the report from raw pass data — dense compatibility shim over
+/// [`build_report_sparse`]. Retained for the test suite: production paths
+/// stream into sparse observations directly, but the dense fixture style
+/// keeps the analysis semantics pinned end-to-end (the conversion itself
+/// exercises the same divergence logic the streaming engine uses).
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_report(
+    device_name: String,
+    size: usize,
+    read_passes_requested: usize,
+    chip_ids: Vec<u32>,
+    chip_id_expected: Option<u32>,
+    chip_id_errors: Vec<String>,
+    reads: Vec<Vec<u8>>,
+    pass_errors: Vec<String>,
+    reference: Option<Vec<u8>>,
+) -> HealthReport {
+    let pass_crcs: Vec<u32> = reads
+        .iter()
+        .map(|r| crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC).checksum(r))
+        .collect();
+    let pass_uniforms: Vec<Option<u8>> = reads.iter().map(|r| uniform_value(r)).collect();
+
+    // Length-mismatch defense (test-only in practice — the streaming
+    // engine always produces exactly `size` per pass): clamp the analysis
+    // to the shortest buffer and carry the note in as a prelude.
+    let min_len = reads.iter().map(|r| r.len()).min().unwrap_or(0);
+    let mut prelude_notes = Vec::new();
+    if min_len < size {
+        prelude_notes.push(format!(
+            "read passes returned differing lengths — comparing first {} bytes",
+            min_len
+        ));
+    }
+
+    let block_size = REGION_SIZE;
+    let pass1: Vec<u8> = reads
+        .first()
+        .map(|r| r[..min_len].to_vec())
+        .unwrap_or_default();
+    let mut divergent = std::collections::HashMap::new();
+    for (pass, r) in reads.iter().enumerate().skip(1) {
+        let trimmed = &r[..min_len];
+        for (blk, chunk) in trimmed.chunks(block_size).enumerate() {
+            if pass1.get(blk * block_size..blk * block_size + chunk.len()) != Some(chunk) {
+                divergent.insert((pass, blk), chunk.to_vec());
+            }
+        }
+    }
+
+    build_report_sparse(
+        device_name,
+        size,
+        read_passes_requested,
+        chip_ids,
+        chip_id_expected,
+        chip_id_errors,
+        &SparsePasses {
+            size: min_len,
+            block_size,
+            pass1,
+            divergent,
+            pass_count: reads.len(),
+            pass_crcs,
+            pass_uniforms,
+        },
+        pass_errors,
+        reference,
+        prelude_notes,
+    )
 }
 
 #[cfg(test)]
@@ -698,5 +835,243 @@ mod tests {
             .notes
             .iter()
             .any(|n| n.contains("compared first 32 bytes")));
+    }
+    // ---- Sparse-machinery tests --------------------------------------
+    // These construct SparsePasses directly — exactly the shape the
+    // streaming retention feeds in production — and pin the block-keyed
+    // indexing, stand-in semantics, and vote behavior that the dense
+    // shim (fixed REGION_SIZE blocking) cannot exercise.
+
+    fn sparse_report(sp: &SparsePasses) -> HealthReport {
+        build_report_sparse(
+            "test".into(),
+            sp.size,
+            sp.pass_count,
+            Vec::new(),
+            None,
+            Vec::new(),
+            sp,
+            Vec::new(),
+            None,
+            Vec::new(),
+        )
+    }
+
+    fn sparse_passes(
+        size: usize,
+        block_size: usize,
+        pass_count: usize,
+        pass1: Vec<u8>,
+        divergent: std::collections::HashMap<(usize, usize), Vec<u8>>,
+    ) -> SparsePasses {
+        SparsePasses {
+            size,
+            block_size,
+            pass1,
+            divergent,
+            pass_count,
+            pass_crcs: vec![0; pass_count],
+            pass_uniforms: vec![None; pass_count],
+        }
+    }
+
+    /// Build a divergent block entry for `pass` at the block containing
+    /// `pos`, holding `value` at `pos` and pass-1 bytes elsewhere in the
+    /// block — mirroring what the streaming retention stores (full
+    /// blocks, not single bytes).
+    fn diverging_block(
+        pass1: &[u8],
+        block_size: usize,
+        pass: usize,
+        pos: usize,
+        value: u8,
+    ) -> ((usize, usize), Vec<u8>) {
+        let blk = pos / block_size;
+        let start = blk * block_size;
+        let end = (start + block_size).min(pass1.len());
+        let mut bytes = pass1[start..end].to_vec();
+        bytes[pos - start] = value;
+        ((pass, blk), bytes)
+    }
+
+    #[test]
+    fn sparse_block_indexing_attributes_positions_exactly() {
+        // 32 bytes in 8-byte blocks; pass 2 diverges only at position 20
+        // (block 2, within-block index 4). Positions elsewhere in the same
+        // retained block must NOT count as unstable — their retained bytes
+        // equal pass 1.
+        let pass1 = vec![0x00; 32];
+        let mut divergent = std::collections::HashMap::new();
+        let (k, v) = diverging_block(&pass1, 8, 1, 20, 0x01);
+        divergent.insert(k, v);
+        let sp = sparse_passes(32, 8, 3, pass1, divergent);
+        let r = sparse_report(&sp);
+        assert_eq!(r.unstable_bytes, 1);
+        assert_eq!(r.consensus.as_ref().unwrap()[20], 0x00);
+        // Majority 0x00 vs minority 0x01: one bit flipped up.
+        assert_eq!(r.flips_up, 1);
+        assert_eq!(r.flips_down, 0);
+        // The unstable position lands in the first (only) 4 KiB region.
+        assert_eq!(r.regions.len(), 1);
+        assert_eq!(r.regions[0].unstable, 1);
+    }
+
+    #[test]
+    fn sparse_nondivergent_pass_stands_in_with_pass1_bytes() {
+        // Pass 2 diverges at pos 20; pass 3 read the same block but matched
+        // pass 1, so it has NO retention entry. The vote must count pass 3
+        // as pass-1's value: 0x00 wins 2:1 over 0xFF.
+        let pass1 = vec![0x00; 32];
+        let mut divergent = std::collections::HashMap::new();
+        let (k, v) = diverging_block(&pass1, 8, 1, 20, 0xFF);
+        divergent.insert(k, v);
+        let sp = sparse_passes(32, 8, 3, pass1, divergent);
+        let r = sparse_report(&sp);
+        assert_eq!(r.consensus.as_ref().unwrap()[20], 0x00);
+        assert_eq!(r.unstable_bytes, 1);
+    }
+
+    #[test]
+    fn sparse_multiple_distinct_minority_values_keep_pass1_on_tie() {
+        // The case block-hashing could not represent: pass1=0x00, pass2=0x01,
+        // pass3=0x02 at the same position — three distinct values at 1:1:1.
+        // No challenger is strictly greater than the seed, so consensus stays
+        // pass-1's value, but the byte is still unstable.
+        let pass1 = vec![0x00; 32];
+        let mut divergent = std::collections::HashMap::new();
+        let (k, v) = diverging_block(&pass1, 8, 1, 10, 0x01);
+        divergent.insert(k, v);
+        let (k, v) = diverging_block(&pass1, 8, 2, 10, 0x02);
+        divergent.insert(k, v);
+        let sp = sparse_passes(32, 8, 3, pass1, divergent);
+        let r = sparse_report(&sp);
+        assert_eq!(r.unstable_bytes, 1);
+        assert_eq!(r.consensus.as_ref().unwrap()[10], 0x00);
+        // Both minority passes flip bits up against the 0x00 consensus.
+        assert_eq!(r.flips_up, 2); // one bit in 0x01 + one bit in 0x02
+        assert_eq!(r.flips_down, 0);
+    }
+
+    #[test]
+    fn sparse_divergence_appearing_only_in_later_pass() {
+        // Passes 1+2 agree; the first divergence shows up in pass 3. The
+        // vote is 2:1 for pass-1's value and the position is unstable.
+        let pass1 = vec![0xAA; 32];
+        let mut divergent = std::collections::HashMap::new();
+        let (k, v) = diverging_block(&pass1, 8, 2, 5, 0xAB);
+        divergent.insert(k, v);
+        let sp = sparse_passes(32, 8, 3, pass1, divergent);
+        let r = sparse_report(&sp);
+        assert_eq!(r.unstable_bytes, 1);
+        assert_eq!(r.consensus.as_ref().unwrap()[5], 0xAA);
+    }
+
+    #[test]
+    fn sparse_value_diverging_then_returning_to_reference() {
+        // Pass 2 reads 0xFF where passes 1 and 3 read 0x00 — the classic
+        // transient. Consensus is the reference value; the flip accounting
+        // counts only the one divergent pass.
+        let pass1 = vec![0x00; 32];
+        let mut divergent = std::collections::HashMap::new();
+        let (k, v) = diverging_block(&pass1, 8, 1, 12, 0xFF);
+        divergent.insert(k, v);
+        let sp = sparse_passes(32, 8, 3, pass1, divergent);
+        let r = sparse_report(&sp);
+        assert_eq!(r.consensus.as_ref().unwrap()[12], 0x00);
+        assert_eq!(r.flips_up, 8); // 0xFF vs 0x00: eight 0->1 bits
+        assert_eq!(r.flips_down, 0);
+    }
+
+    #[test]
+    fn sparse_flip_direction_down_counted() {
+        // Minority has bits CLEARED relative to consensus: pass1=pass3=0xFF,
+        // pass2=0x0F at pos 8 — four bits flip down.
+        let pass1 = vec![0xFF; 32];
+        let mut divergent = std::collections::HashMap::new();
+        let (k, v) = diverging_block(&pass1, 8, 1, 8, 0x0F);
+        divergent.insert(k, v);
+        let sp = sparse_passes(32, 8, 3, pass1, divergent);
+        let r = sparse_report(&sp);
+        assert_eq!(r.consensus.as_ref().unwrap()[8], 0xFF);
+        assert_eq!(r.flips_down, 4);
+        assert_eq!(r.flips_up, 0);
+    }
+
+    #[test]
+    fn sparse_strictly_greater_challenger_wins() {
+        // 5 passes: pass1=pass2=0x00, passes 3-5=0x01 — challenger leads 3:2
+        // and must replace the seed. pass1 image has 0x00; the consensus
+        // patches the position to 0x01.
+        let pass1 = vec![0x00; 32];
+        let mut divergent = std::collections::HashMap::new();
+        for pass in 2..5 {
+            let (k, v) = diverging_block(&pass1, 8, pass, 3, 0x01);
+            divergent.insert(k, v);
+        }
+        let sp = sparse_passes(32, 8, 5, pass1, divergent);
+        let r = sparse_report(&sp);
+        assert_eq!(r.consensus.as_ref().unwrap()[3], 0x01);
+        assert_eq!(r.unstable_bytes, 1);
+    }
+
+    #[test]
+    fn sparse_tie_does_not_unseat_pass1() {
+        // 4 passes at 2:2 (passes 1-2 = 0x00, passes 3-4 = 0x01). The
+        // challenger needs strictly-greater, so consensus keeps pass-1's
+        // value — the order-sensitive tie rule the dense analyzer pinned.
+        let pass1 = vec![0x00; 32];
+        let mut divergent = std::collections::HashMap::new();
+        for pass in [2usize, 3] {
+            let (k, v) = diverging_block(&pass1, 8, pass, 3, 0x01);
+            divergent.insert(k, v);
+        }
+        let sp = sparse_passes(32, 8, 4, pass1, divergent);
+        let r = sparse_report(&sp);
+        assert_eq!(r.consensus.as_ref().unwrap()[3], 0x00);
+        assert_eq!(r.unstable_bytes, 1);
+    }
+
+    #[test]
+    fn sparse_partial_final_block_indexes_correctly() {
+        // size 20 with 8-byte blocks: block 2 is partial (positions 16-19,
+        // 4 bytes). Divergence at position 18 must resolve within the
+        // shortened retained block, not overflow or misattribute.
+        let pass1 = vec![0x55; 20];
+        let mut divergent = std::collections::HashMap::new();
+        let (k, v) = diverging_block(&pass1, 8, 1, 18, 0x56);
+        assert_eq!(v.len(), 4); // the fixture itself must be partial-length
+        divergent.insert(k, v);
+        let sp = sparse_passes(20, 8, 3, pass1, divergent);
+        let r = sparse_report(&sp);
+        assert_eq!(r.unstable_bytes, 1);
+        assert_eq!(r.consensus.as_ref().unwrap()[18], 0x55);
+    }
+
+    #[test]
+    fn sparse_two_passes_diverging_in_same_block_kept_separately() {
+        // Passes 2 and 3 both diverge in the same block but at different
+        // positions — independent keys (pass, blk) must not collide.
+        let pass1 = vec![0x00; 32];
+        let mut divergent = std::collections::HashMap::new();
+        let (k, v) = diverging_block(&pass1, 8, 1, 10, 0x01);
+        divergent.insert(k, v);
+        let (k, v) = diverging_block(&pass1, 8, 2, 11, 0x02);
+        divergent.insert(k, v);
+        let sp = sparse_passes(32, 8, 3, pass1, divergent);
+        let r = sparse_report(&sp);
+        assert_eq!(r.unstable_bytes, 2);
+        assert_eq!(r.consensus.as_ref().unwrap()[10], 0x00);
+        assert_eq!(r.consensus.as_ref().unwrap()[11], 0x00);
+    }
+
+    #[test]
+    fn sparse_stable_when_divergent_map_empty() {
+        // The common case: every comparison pass matched byte-for-byte,
+        // nothing retained — report is stable with no consensus copy.
+        let sp = sparse_passes(64, 8, 5, vec![0x77; 64], std::collections::HashMap::new());
+        let r = sparse_report(&sp);
+        assert_eq!(r.verdict, HealthVerdict::Stable);
+        assert_eq!(r.unstable_bytes, 0);
+        assert!(r.consensus.is_none());
     }
 }
