@@ -303,8 +303,8 @@ fn run_in_transaction(
                      power-on signature, not stored data; use write+verify to test",
                 );
             }
-            let data =
-                read_chip_buffer(h, o.page, Some(&mut progress)).map_err(|e| e.to_string())?;
+            let data = read_chip_buffer(h, o.page, None, Some(&mut progress))
+                .map_err(|e| e.to_string())?;
             let stats = minipro_core::operations::OpStats::from_buffer(&data);
             Ok(OpOutcome::Read { stats, data })
         }
@@ -318,9 +318,11 @@ fn run_in_transaction(
                 );
             }
             match input {
-                OpInput::Buffer(buf) => verify_chip_bytes(h, buf, o.page, Some(&mut progress))
-                    .map_err(|e| e.to_string())?,
-                OpInput::File(p) => verify_chip(h, &p, o.page, o.format, Some(&mut progress))
+                OpInput::Buffer(buf) => {
+                    verify_chip_bytes(h, buf, o.page, None, Some(&mut progress))
+                        .map_err(|e| e.to_string())?
+                }
+                OpInput::File(p) => verify_chip(h, &p, o.page, o.format, None, Some(&mut progress))
                     .map_err(|e| e.to_string())?,
                 _ => return Err("verify needs a file path or a buffer".into()),
             }
@@ -458,6 +460,7 @@ fn run_in_transaction(
                     o.page,
                     size_diff(o.size_diff),
                     o.skip_blank,
+                    0,
                     Some(&mut progress),
                 )
                 .map_err(|e| e.to_string())?,
@@ -468,6 +471,7 @@ fn run_in_transaction(
                     o.format,
                     size_diff(o.size_diff),
                     o.skip_blank,
+                    0,
                     Some(&mut progress),
                 )
                 .map_err(|e| e.to_string())?,
@@ -475,10 +479,14 @@ fn run_in_transaction(
             };
             if !o.skip_verify {
                 match input {
-                    OpInput::Buffer(buf) => verify_chip_bytes(h, buf, o.page, Some(&mut progress))
-                        .map_err(|e| e.to_string())?,
-                    OpInput::File(p) => verify_chip(h, &p, o.page, o.format, Some(&mut progress))
-                        .map_err(|e| e.to_string())?,
+                    OpInput::Buffer(buf) => {
+                        verify_chip_bytes(h, buf, o.page, None, Some(&mut progress))
+                            .map_err(|e| e.to_string())?
+                    }
+                    OpInput::File(p) => {
+                        verify_chip(h, &p, o.page, o.format, None, Some(&mut progress))
+                            .map_err(|e| e.to_string())?
+                    }
                     _ => unreachable!("checked above"),
                 }
             }

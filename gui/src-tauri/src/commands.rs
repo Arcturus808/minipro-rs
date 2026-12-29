@@ -1581,6 +1581,7 @@ fn read_chip_stable_logged(
         handle,
         page,
         READ_STABILITY_PASSES,
+        None,
         Some(&mut |done, total| {
             let _ = win.emit(
                 "progress",
@@ -1711,6 +1712,7 @@ pub async fn do_read(
                     Path::new(&path_clone),
                     page,
                     &options_clone.format,
+                    None,
                     Some(&mut |done, total| {
                         let _ = window_clone.emit(
                             "progress",
@@ -1833,6 +1835,7 @@ pub async fn read_chip_to_bytes(
                     &temp_path,
                     page,
                     "bin", // always read raw binary for the hex viewer
+                    None,
                     Some(&mut |done, total| {
                         let _ = window_clone.emit(
                             "progress",
@@ -2101,6 +2104,7 @@ pub async fn do_write(
                 &options_clone.format,
                 size_mismatch,
                 options_clone.skip_blank,
+                0,
                 Some(&mut |done, total| {
                     let _ = window_clone.emit(
                         "progress",
@@ -2121,6 +2125,7 @@ pub async fn do_write(
                     Path::new(&path_clone),
                     page,
                     &options_clone.format,
+                    None,
                     Some(&mut |done, total| {
                         let _ = verify_window.emit(
                             "progress",
@@ -2326,6 +2331,7 @@ pub async fn do_batch_write_chip(
                     page,
                     size_mismatch,
                     options_clone.skip_blank,
+                    0,
                     Some(&mut |done, total| {
                         let _ = write_window.emit(
                             "progress",
@@ -2345,6 +2351,7 @@ pub async fn do_batch_write_chip(
                         &mut handle,
                         buf,
                         page,
+                        None,
                         Some(&mut |done, total| {
                             let _ = verify_window.emit(
                                 "progress",
@@ -2389,6 +2396,7 @@ pub async fn do_batch_write_chip(
                 &options_clone.format,
                 size_mismatch,
                 options_clone.skip_blank,
+                0,
                 Some(&mut |done, total| {
                     let _ = window_clone.emit(
                         "progress",
@@ -2409,6 +2417,7 @@ pub async fn do_batch_write_chip(
                     Path::new(&path_clone),
                     page,
                     &options_clone.format,
+                    None,
                     Some(&mut |done, total| {
                         let _ = verify_window.emit(
                             "progress",
@@ -2566,6 +2575,7 @@ pub async fn do_write_bytes(
                 page,
                 size_mismatch,
                 options_clone.skip_blank,
+                0,
                 Some(&mut |done, total| {
                     let _ = window_clone.emit(
                         "progress",
@@ -2585,6 +2595,7 @@ pub async fn do_write_bytes(
                     &mut handle,
                     verify_bytes,
                     page,
+                    None,
                     Some(&mut |done, total| {
                         let _ = verify_window.emit(
                             "progress",
@@ -2691,6 +2702,7 @@ pub async fn do_verify(
                 Path::new(&path_clone),
                 page,
                 &options_clone.format,
+                None,
                 Some(&mut |done, total| {
                     let _ = window_clone.emit(
                         "progress",
