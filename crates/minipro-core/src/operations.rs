@@ -95,7 +95,7 @@ impl OpStats {
 
 /// Resolve the effective file format: use `fmt` unless it is `"auto"`, in
 /// which case infer from the file extension.
-fn effective_format<'a>(fmt: &'a str, path: &Path) -> &'a str {
+pub fn effective_format<'a>(fmt: &'a str, path: &Path) -> &'a str {
     if fmt != "auto" {
         return fmt;
     }
@@ -218,9 +218,19 @@ type BlockSink<'a> = dyn FnMut(usize, &[u8]) -> Result<()> + 'a;
 /// The engine itself never materializes the image — whether the data ends
 /// up in memory, in a file, or nowhere (hash-only comparison passes) is
 /// the sink's choice. Sink errors abort the pass.
+///
+/// `range` restricts the pass to a device byte range (`start..end`,
+/// end-exclusive); `None` reads the whole page. Blocks tile from
+/// `start` exactly as given — the engine imposes no alignment of its
+/// own, so device-natural granularity (flash pages, eMMC 512-byte
+/// sectors, word organisation) is the caller's responsibility; aligned
+/// ranges are exact on every device class. Sink offsets and CRC/uniform
+/// accounting are relative to the range, and progress reports
+/// `(bytes_done_within_range, range_len)`.
 pub(crate) fn read_pass_streaming(
     handle: &mut MiniproHandle,
     page: u8,
+    range: Option<std::ops::Range<usize>>,
     mut sink: Option<&mut BlockSink<'_>>,
     mut progress: Option<&mut dyn FnMut(usize, usize)>,
 ) -> Result<StreamPassOutcome> {
@@ -232,15 +242,38 @@ pub(crate) fn read_pass_streaming(
         _ => code_size,
     };
 
+    let (start, end) = match range {
+        Some(r) => {
+            if r.start >= r.end || r.end > size {
+                return Err(MiniproError::Protocol(format!(
+                    "read range {:#x}..{:#x} outside device size {:#x}",
+                    r.start, r.end, size
+                )));
+            }
+            (r.start, r.end)
+        }
+        None => (0, size),
+    };
+    let span = end - start;
+    // Word-organised devices are addressed by word, so byte ranges must be
+    // word-aligned — an odd start would silently shift every byte by one
+    // (the device cannot start a transfer mid-word), and an odd end would
+    // truncate the final word's high byte in a hardware-dependent way.
+    if device.flags.data_org == DataOrg::Words && page == 0x00 && (start % 2 != 0 || end % 2 != 0) {
+        return Err(MiniproError::Protocol(
+            "word-organised device: range start and length must be even (word-aligned)".to_string(),
+        ));
+    }
+
     let read_size = if device.read_buffer_size > 0 {
         effective_block_size(&device, device.read_buffer_size)
     } else {
-        size
+        span
     };
 
-    info!("Reading {} bytes...", size);
+    info!("Reading {} bytes...", span);
     let total_blocks = if read_size > 0 {
-        size.div_ceil(read_size)
+        span.div_ceil(read_size)
     } else {
         1
     } as u32;
@@ -251,9 +284,9 @@ pub(crate) fn read_pass_streaming(
     let mut uniform_value = 0u8;
     let mut uniform_intact = true;
     let mut any_bytes = false;
-    let mut offset = 0usize;
-    while offset < size {
-        let block = (read_size).min(size - offset);
+    let mut offset = start;
+    while offset < end {
+        let block = (read_size).min(end - offset);
         let address = if use_word_addr {
             (offset as u32) >> 1
         } else {
@@ -264,7 +297,7 @@ pub(crate) fn read_pass_streaming(
             address,
             block_count: (block / 64) as u32,
             page_type: page,
-            init: offset == 0,
+            init: offset == start,
             total_blocks,
         };
         handle.protocol.read_block(&handle.usb, &device, &mut ds)?;
@@ -284,7 +317,7 @@ pub(crate) fn read_pass_streaming(
         }
         offset += block;
         if let Some(ref mut f) = progress {
-            f(offset, size);
+            f(offset - start, span);
         }
     }
 
@@ -296,7 +329,7 @@ pub(crate) fn read_pass_streaming(
             None
         },
         read_size,
-        size,
+        size: span,
     })
 }
 
@@ -313,6 +346,12 @@ pub(crate) fn read_pass_streaming(
 /// Text formats (`ihex`/`srec`/`jedec`) still buffer the whole image —
 /// their encoders need it, and they are small-device formats in practice.
 ///
+/// `range` restricts the read to a device byte range (`start..end`,
+/// end-exclusive); `None` reads the whole page. The output contains exactly
+/// the range bytes. Alignment to the device's natural granularity (flash
+/// pages, eMMC 512-byte sectors, word organisation) is the caller's
+/// responsibility — aligned ranges are exact on every device class.
+///
 /// `progress` is an optional callback invoked after each block with
 /// `(bytes_done, total_bytes)`. Pass `None` to disable.
 pub fn read_chip(
@@ -320,6 +359,7 @@ pub fn read_chip(
     path: &Path,
     page: u8,
     format: &str,
+    range: Option<std::ops::Range<usize>>,
     progress: Option<&mut dyn FnMut(usize, usize)>,
 ) -> Result<OpStats> {
     let device_name = handle.device()?.name.clone();
@@ -328,7 +368,13 @@ pub fn read_chip(
     let text_format = matches!(effective_format(format, probe), "ihex" | "srec" | "jedec");
 
     if text_format {
-        let buf = read_chip_buffer(handle, page, progress)?;
+        if range.is_some() {
+            return Err(MiniproError::FileFormat(
+                "partial ranges are binary-only: hex formats (ihex/srec/jedec) write zero-based addresses that would misrepresent where the range data belongs — read as binary, or implement base-address output first"
+ .to_string(),
+            ));
+        }
+        let buf = read_chip_buffer(handle, page, range, progress)?;
         write_file(path, format, &buf, Some(&device_name))?;
         return Ok(OpStats::from_buffer(&buf));
     }
@@ -341,6 +387,7 @@ pub fn read_chip(
         let outcome = read_pass_streaming(
             handle,
             page,
+            range,
             Some(&mut |_offset, data| {
                 writer.write_all(data).map_err(|e| {
                     reclassify_file_error(e.into(), "cannot write", Path::new("stdout"))
@@ -369,6 +416,7 @@ pub fn read_chip(
         let outcome = read_pass_streaming(
             handle,
             page,
+            range,
             Some(&mut |_offset, data| {
                 writer
                     .write_all(data)
@@ -421,15 +469,29 @@ pub fn read_chip_stable(
     handle: &mut MiniproHandle,
     page: u8,
     passes: usize,
+    range: Option<std::ops::Range<usize>>,
     mut progress: Option<&mut dyn FnMut(usize, usize)>,
 ) -> Result<(Vec<u8>, crate::health::HealthReport)> {
     let device = handle.device()?.clone();
     let code_size = handle.protocol.effective_code_size(&device) as usize;
-    let pass_size = match page {
+    let page_size = match page {
         0x00 => code_size,
         0x01 => device.data_memory_size as usize,
         _ => code_size,
     };
+    let (range_start, range_end) = match range {
+        Some(ref r) => {
+            if r.start >= r.end || r.end > page_size {
+                return Err(MiniproError::Protocol(format!(
+                    "read range {:#x}..{:#x} outside device size {:#x}",
+                    r.start, r.end, page_size
+                )));
+            }
+            (r.start, r.end)
+        }
+        None => (0, page_size),
+    };
+    let pass_size = range_end - range_start;
     let total = pass_size.saturating_mul(passes);
     let blank = device.blank_value as u8;
 
@@ -468,8 +530,10 @@ pub fn read_chip_stable(
             read_pass_streaming(
                 handle,
                 page,
+                range.clone(),
                 Some(&mut |offset, data: &[u8]| {
-                    image[offset..offset + data.len()].copy_from_slice(data);
+                    image[offset - range_start..offset - range_start + data.len()]
+                        .copy_from_slice(data);
                     Ok(())
                 }),
                 if has_progress {
@@ -489,9 +553,11 @@ pub fn read_chip_stable(
             let r = read_pass_streaming(
                 handle,
                 page,
+                range.clone(),
                 Some(&mut |offset, data: &[u8]| {
-                    if image[offset..offset + data.len()] != data[..] {
-                        pass_retained.insert((compacted, offset / read_size), data.to_vec());
+                    let rel = offset - range_start;
+                    if image[rel..rel + data.len()] != data[..] {
+                        pass_retained.insert((compacted, rel / read_size), data.to_vec());
                     }
                     Ok(())
                 }),
@@ -572,6 +638,7 @@ pub fn read_chip_stable(
 pub fn read_chip_buffer(
     handle: &mut MiniproHandle,
     page: u8,
+    range: Option<std::ops::Range<usize>>,
     progress: Option<&mut dyn FnMut(usize, usize)>,
 ) -> Result<Vec<u8>> {
     let device = handle.device()?.clone();
@@ -581,12 +648,25 @@ pub fn read_chip_buffer(
         0x01 => device.data_memory_size as usize,
         _ => code_size,
     };
-    let mut buf = vec![device.blank_value as u8; size];
+    let (start, end) = match range {
+        Some(ref r) => {
+            if r.start >= r.end || r.end > size {
+                return Err(MiniproError::Protocol(format!(
+                    "read range {:#x}..{:#x} outside device size {:#x}",
+                    r.start, r.end, size
+                )));
+            }
+            (r.start, r.end)
+        }
+        None => (0, size),
+    };
+    let mut buf = vec![device.blank_value as u8; end - start];
     read_pass_streaming(
         handle,
         page,
+        range,
         Some(&mut |offset, data| {
-            buf[offset..offset + data.len()].copy_from_slice(data);
+            buf[offset - start..offset - start + data.len()].copy_from_slice(data);
             Ok(())
         }),
         progress,
@@ -609,6 +689,7 @@ pub fn write_chip(
     format: &str,
     size_mismatch: SizeMismatch,
     skip_blank: bool,
+    offset: usize,
     mut progress: Option<&mut dyn FnMut(usize, usize)>,
 ) -> Result<OpStats> {
     let device = handle.device()?.clone();
@@ -618,24 +699,63 @@ pub fn write_chip(
         0x01 => device.data_memory_size as usize,
         _ => code_size,
     };
+    if offset >= size {
+        return Err(MiniproError::Protocol(format!(
+            "write offset {:#x} outside device size {:#x}",
+            offset, size
+        )));
+    }
+    // Word-organised devices are addressed by word — an odd byte offset
+    // would silently shift every written byte by one.
+    if device.flags.data_org == DataOrg::Words && page == 0x00 && offset % 2 != 0 {
+        return Err(MiniproError::Protocol(
+            "word-organised device: write offset must be even (word-aligned)".to_string(),
+        ));
+    }
+    // Space available for the write. With offset 0 this is the whole device,
+    // making the size-mismatch policy byte-identical to the pre-range
+    // behavior; with an offset it is the remaining space, so the same
+    // padding/truncation policy applies relative to what actually fits.
+    let avail = size - offset;
+
+    if offset > 0 && matches!(effective_format(format, path), "ihex" | "srec" | "jedec") {
+        return Err(MiniproError::FileFormat(
+            "partial ranges are binary-only: hex formats carry their own zero-based addresses that do not compose with device write offsets — write as binary"
+ .to_string(),
+        ));
+    }
 
     let mut buf = read_file(path, format, size, device.blank_value as u8)?;
 
-    // Size mismatch check (most relevant for raw binary files).
-    if buf.len() != size {
+    // Size mismatch check (most relevant for raw binary files). With a
+    // write offset the file is explicitly placed, so being smaller than
+    // the remaining space is the normal case, not a mismatch — only
+    // overflowing the device end is one.
+    let mismatched = if offset > 0 {
+        buf.len() > avail
+    } else {
+        buf.len() != avail
+    };
+    if mismatched {
         match size_mismatch {
             SizeMismatch::Error => {
+                let what = if offset > 0 {
+                    "remaining device space"
+                } else {
+                    "device size"
+                };
                 return Err(MiniproError::FileFormat(format!(
-                    "file size {} does not match device size {}. \
+                    "file size {} does not match {} {}. \
 Set Size Diff to 'Warn' or 'Ignore' to proceed.",
                     buf.len(),
-                    size
+                    what,
+                    avail
                 )));
             }
             SizeMismatch::Warn => crate::outln!(
                 "Warning: file size {} does not match device size {}; padding/truncating",
                 buf.len(),
-                size
+                avail
             ),
             SizeMismatch::Ignore => {}
         }
@@ -646,7 +766,7 @@ Set Size Diff to 'Warn' or 'Ignore' to proceed.",
     // programmable chips don't need the blank padding programmed — the erase
     // already left those bytes at blank_value.  This matches upstream C
     // minipro's `write_page_file` size reduction.
-    let actual_size = effective_transfer_size(buf.len(), size, device.read_buffer_size);
+    let actual_size = effective_transfer_size(buf.len(), avail, device.read_buffer_size);
     buf.resize(actual_size, device.blank_value as u8);
 
     info!("Writing {} bytes...", actual_size);
@@ -666,17 +786,18 @@ Set Size Diff to 'Warn' or 'Ignore' to proceed.",
     // Convert byte offset to word address when device uses 16-bit word
     // organisation for code memory (matches C write_page_ram address shift).
     let use_word_addr = device.flags.data_org == DataOrg::Words && page == 0x00;
-    let mut offset = 0usize;
+    let mut written = 0usize;
     let mut has_written = false;
     let mut skipped = 0usize;
-    while offset < actual_size {
-        let block = write_size.min(actual_size - offset);
+    while written < actual_size {
+        let block = write_size.min(actual_size - written);
+        let pos = offset + written;
         let address = if use_word_addr {
-            (offset as u32) >> 1
+            (pos as u32) >> 1
         } else {
-            offset as u32
+            pos as u32
         };
-        let page_data = &buf[offset..offset + block];
+        let page_data = &buf[written..written + block];
         let is_blank = page_data.iter().all(|&b| b == blank);
         if skip_blank && is_blank {
             skipped += block;
@@ -713,9 +834,9 @@ Set Size Diff to 'Warn' or 'Ignore' to proceed.",
             }
             has_written = true;
         }
-        offset += block;
+        written += block;
         if let Some(ref mut f) = progress {
-            f(offset, actual_size);
+            f(written, actual_size);
         }
     }
     if skipped > 0 {
@@ -740,6 +861,7 @@ pub fn write_chip_bytes(
     page: u8,
     size_mismatch: SizeMismatch,
     skip_blank: bool,
+    offset: usize,
     mut progress: Option<&mut dyn FnMut(usize, usize)>,
 ) -> Result<OpStats> {
     let device = handle.device()?.clone();
@@ -759,28 +881,56 @@ pub fn write_chip_bytes(
         _ => code_size,
     };
 
-    // Size mismatch check.
-    if buf.len() != size {
+    if offset >= size {
+        return Err(MiniproError::Protocol(format!(
+            "write offset {:#x} outside device size {:#x}",
+            offset, size
+        )));
+    }
+    // Word-organised devices are addressed by word — an odd byte offset
+    // would silently shift every written byte by one.
+    if device.flags.data_org == DataOrg::Words && page == 0x00 && offset % 2 != 0 {
+        return Err(MiniproError::Protocol(
+            "word-organised device: write offset must be even (word-aligned)".to_string(),
+        ));
+    }
+    // Space available for the write — see write_chip.
+    let avail = size - offset;
+
+    // Size mismatch check — see write_chip: with an offset only overflow
+    // of the device end counts as a mismatch.
+    let mismatched = if offset > 0 {
+        buf.len() > avail
+    } else {
+        buf.len() != avail
+    };
+    if mismatched {
         match size_mismatch {
             SizeMismatch::Error => {
+                let what = if offset > 0 {
+                    "remaining device space"
+                } else {
+                    "device size"
+                };
                 return Err(MiniproError::FileFormat(format!(
-                    "buffer size {} does not match device size {}. \
+                    "buffer size {} does not match {} {}. \
 Set Size Diff to 'Warn' or 'Ignore' to proceed.",
                     buf.len(),
-                    size
+                    what,
+                    avail
                 )));
             }
             SizeMismatch::Warn => crate::outln!(
                 "Warning: buffer size {} does not match device size {}; padding/truncating",
                 buf.len(),
-                size
+                avail
             ),
             SizeMismatch::Ignore => {}
         }
     }
 
     // Reduce transfer size when buffer is smaller than device (see write_chip).
-    let actual_size = effective_transfer_size(buf.len(), size, device.read_buffer_size);
+    let actual_size = effective_transfer_size(buf.len(), avail, device.read_buffer_size);
     buf.resize(actual_size, device.blank_value as u8);
 
     info!("Writing {} bytes...", actual_size);
@@ -798,17 +948,18 @@ Set Size Diff to 'Warn' or 'Ignore' to proceed.",
     } as u32;
     let blank = device.blank_value as u8;
     let use_word_addr = device.flags.data_org == DataOrg::Words && page == 0x00;
-    let mut offset = 0usize;
+    let mut written = 0usize;
     let mut has_written = false;
     let mut skipped = 0usize;
-    while offset < actual_size {
-        let block = write_size.min(actual_size - offset);
+    while written < actual_size {
+        let block = write_size.min(actual_size - written);
+        let pos = offset + written;
         let address = if use_word_addr {
-            (offset as u32) >> 1
+            (pos as u32) >> 1
         } else {
-            offset as u32
+            pos as u32
         };
-        let page_data = &buf[offset..offset + block];
+        let page_data = &buf[written..written + block];
         let is_blank = page_data.iter().all(|&b| b == blank);
         if skip_blank && is_blank {
             skipped += block;
@@ -842,9 +993,9 @@ Set Size Diff to 'Warn' or 'Ignore' to proceed.",
             }
             has_written = true;
         }
-        offset += block;
+        written += block;
         if let Some(ref mut f) = progress {
-            f(offset, actual_size);
+            f(written, actual_size);
         }
     }
     if skipped > 0 {
@@ -869,7 +1020,8 @@ pub fn verify_chip(
     path: &Path,
     page: u8,
     format: &str,
-    mut progress: Option<&mut dyn FnMut(usize, usize)>,
+    range: Option<std::ops::Range<usize>>,
+    progress: Option<&mut dyn FnMut(usize, usize)>,
 ) -> Result<()> {
     let device = handle.device()?.clone();
     let code_size = handle.protocol.effective_code_size(&device) as usize;
@@ -878,63 +1030,56 @@ pub fn verify_chip(
         0x01 => device.data_memory_size as usize,
         _ => code_size,
     };
+    let (start, end) = match range {
+        Some(ref r) => {
+            if r.start >= r.end || r.end > size {
+                return Err(MiniproError::Protocol(format!(
+                    "verify range {:#x}..{:#x} outside device size {:#x}",
+                    r.start, r.end, size
+                )));
+            }
+            (r.start, r.end)
+        }
+        None => (0, size),
+    };
+    let range_len = end - start;
+    if range.is_some() && matches!(effective_format(format, path), "ihex" | "srec" | "jedec") {
+        return Err(MiniproError::FileFormat(
+            "partial ranges are binary-only: hex formats carry their own zero-based addresses that do not compose with device ranges — verify as binary"
+ .to_string(),
+        ));
+    }
     let mut expected = read_file(path, format, size, device.blank_value as u8)?;
     // When the file is smaller than the device, only verify the file's bytes
     // (rounded up to read_buffer_size).  This matches the reduced write size
     // in write_chip and the upstream C minipro verify-after-write behavior.
-    let actual_size = effective_transfer_size(expected.len(), size, device.read_buffer_size);
+    // With an explicit range the file represents content *for that range*:
+    // file byte 0 compares against the device byte at the range start, and
+    // the coverage is capped by the range length.
+    let actual_size = effective_transfer_size(expected.len(), range_len, device.read_buffer_size);
     expected.resize(actual_size, device.blank_value as u8);
     info!("Verifying {} bytes...", actual_size);
 
-    let read_size = if device.read_buffer_size > 0 {
-        effective_block_size(&device, device.read_buffer_size)
-    } else {
-        actual_size
-    };
-
-    let total_blocks = if read_size > 0 {
-        actual_size.div_ceil(read_size)
-    } else {
-        1
-    } as u32;
-    // Convert byte offset to word address for word-organised code memory,
-    // mirroring the same shift applied in read_chip and write_chip.
     let use_word_addr = device.flags.data_org == DataOrg::Words && page == 0x00;
-    let mut offset = 0usize;
-    while offset < actual_size {
-        let block = read_size.min(actual_size - offset);
-        let address = if use_word_addr {
-            (offset as u32) >> 1
-        } else {
-            offset as u32
-        };
-        let mut ds = DataSet {
-            data: vec![0u8; block],
-            address,
-            block_count: (block / 64) as u32,
-            page_type: page,
-            init: offset == 0,
-            total_blocks,
-        };
-        handle.protocol.read_block(&handle.usb, &device, &mut ds)?;
-        if let Some(i) = first_verify_mismatch(
-            &device,
-            use_word_addr,
-            &ds.data,
-            &expected[offset..],
-            offset,
-        ) {
-            return Err(MiniproError::VerifyFailed {
-                address: (offset + i) as u32,
-                expected: expected[offset + i],
-                actual: ds.data[i],
-            });
-        }
-        offset += block;
-        if let Some(ref mut f) = progress {
-            f(offset, actual_size);
-        }
-    }
+    read_pass_streaming(
+        handle,
+        page,
+        Some(start..start + actual_size),
+        Some(&mut |offset, data| {
+            let rel = offset - start;
+            if let Some(i) =
+                first_verify_mismatch(&device, use_word_addr, data, &expected[rel..], offset)
+            {
+                return Err(MiniproError::VerifyFailed {
+                    address: (offset + i) as u32,
+                    expected: expected[rel + i],
+                    actual: data[i],
+                });
+            }
+            Ok(())
+        }),
+        progress,
+    )?;
     Ok(())
 }
 
@@ -988,7 +1133,8 @@ pub fn verify_chip_bytes(
     handle: &mut MiniproHandle,
     mut expected: Vec<u8>,
     page: u8,
-    mut progress: Option<&mut dyn FnMut(usize, usize)>,
+    range: Option<std::ops::Range<usize>>,
+    progress: Option<&mut dyn FnMut(usize, usize)>,
 ) -> Result<()> {
     let device = handle.device()?.clone();
     let code_size = handle.protocol.effective_code_size(&device) as usize;
@@ -997,58 +1143,44 @@ pub fn verify_chip_bytes(
         0x01 => device.data_memory_size as usize,
         _ => code_size,
     };
+    let (start, end) = match range {
+        Some(ref r) => {
+            if r.start >= r.end || r.end > size {
+                return Err(MiniproError::Protocol(format!(
+                    "verify range {:#x}..{:#x} outside device size {:#x}",
+                    r.start, r.end, size
+                )));
+            }
+            (r.start, r.end)
+        }
+        None => (0, size),
+    };
+    let range_len = end - start;
     // Reduce transfer size when buffer is smaller than device (see verify_chip).
-    let actual_size = effective_transfer_size(expected.len(), size, device.read_buffer_size);
+    let actual_size = effective_transfer_size(expected.len(), range_len, device.read_buffer_size);
     expected.resize(actual_size, device.blank_value as u8);
     info!("Verifying {} bytes...", actual_size);
 
-    let read_size = if device.read_buffer_size > 0 {
-        effective_block_size(&device, device.read_buffer_size)
-    } else {
-        actual_size
-    };
-
-    let total_blocks = if read_size > 0 {
-        actual_size.div_ceil(read_size)
-    } else {
-        1
-    } as u32;
     let use_word_addr = device.flags.data_org == DataOrg::Words && page == 0x00;
-    let mut offset = 0usize;
-    while offset < actual_size {
-        let block = read_size.min(actual_size - offset);
-        let address = if use_word_addr {
-            (offset as u32) >> 1
-        } else {
-            offset as u32
-        };
-        let mut ds = DataSet {
-            data: vec![0u8; block],
-            address,
-            block_count: (block / 64) as u32,
-            page_type: page,
-            init: offset == 0,
-            total_blocks,
-        };
-        handle.protocol.read_block(&handle.usb, &device, &mut ds)?;
-        if let Some(i) = first_verify_mismatch(
-            &device,
-            use_word_addr,
-            &ds.data,
-            &expected[offset..],
-            offset,
-        ) {
-            return Err(MiniproError::VerifyFailed {
-                address: (offset + i) as u32,
-                expected: expected[offset + i],
-                actual: ds.data[i],
-            });
-        }
-        offset += block;
-        if let Some(ref mut f) = progress {
-            f(offset, actual_size);
-        }
-    }
+    read_pass_streaming(
+        handle,
+        page,
+        Some(start..start + actual_size),
+        Some(&mut |offset, data| {
+            let rel = offset - start;
+            if let Some(i) =
+                first_verify_mismatch(&device, use_word_addr, data, &expected[rel..], offset)
+            {
+                return Err(MiniproError::VerifyFailed {
+                    address: (offset + i) as u32,
+                    expected: expected[rel + i],
+                    actual: data[i],
+                });
+            }
+            Ok(())
+        }),
+        progress,
+    )?;
     Ok(())
 }
 
@@ -1140,6 +1272,7 @@ pub fn sram_test(
                 0x00,
                 SizeMismatch::Error,
                 false,
+                0,
                 Some(&mut cb),
             )?;
         }
@@ -1149,7 +1282,7 @@ pub fn sram_test(
                     f(base + size + done, total_steps);
                 }
             };
-            verify_chip_bytes(handle, buf, 0x00, Some(&mut cb))
+            verify_chip_bytes(handle, buf, 0x00, None, Some(&mut cb))
         };
         match result {
             Ok(()) => patterns.push(SramPatternResult {
@@ -3407,6 +3540,7 @@ pub fn health_check(
             read_pass_streaming(
                 handle,
                 0x00,
+                None,
                 Some(&mut |offset, data: &[u8]| {
                     scratch[offset..offset + data.len()].copy_from_slice(data);
                     Ok(())
@@ -3419,6 +3553,7 @@ pub fn health_check(
             let r = read_pass_streaming(
                 handle,
                 0x00,
+                None,
                 Some(&mut |offset, data: &[u8]| {
                     if scratch[offset..offset + data.len()] != data[..] {
                         pass_retained.insert((compacted, offset / read_size), data.to_vec());

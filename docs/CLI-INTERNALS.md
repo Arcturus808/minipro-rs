@@ -36,6 +36,59 @@ land is the sink's choice. Consequences visible at the CLI surface:
   worst case — every block diverging in every pass — converges back to the
   old passes×capacity cost by construction; it is never worse.
 
+## Partial-device ranges (`--offset` / `--length`)
+
+Read, verify, and write accept byte ranges instead of always spanning the
+whole device. Sizes parse as decimal by default, hex with a `0x` prefix, and
+accept `K`/`M`/`G` suffixes (1024-based). Semantics contract:
+
+- **Range resolution** — `--offset` alone reads/verifies to the end of the
+  device, `--length` alone starts at zero, both together give exactly
+  `[offset, offset+length)`. Zero length, an offset at or beyond the device
+  end, and a range extending past the end are hard errors before any
+  hardware access.
+- **Verify coverage is file-shaped** — file byte zero compares against the
+  device byte at the range start; coverage is the file length (capped by
+  the range), and mismatch addresses are reported device-absolute. This is
+  what makes round-tripping natural: read a range to a file, verify the
+  same file with the same flags.
+- **Write placement is `--offset` only** — the file length determines the
+  write, so `--length` is rejected as meaningless there. With an offset,
+  the size-mismatch policy relaxes: only overflowing the device end counts
+  as a mismatch (being smaller than the remaining space is the normal case
+  for a deliberately placed partial write). The automatic verify-after-write
+  covers the same placement the write used.
+- **Write sizes round up to the device block size with blank padding** —
+  the same `effective_transfer_size` rule full-device writes always had.
+  On flash the padding is electrically harmless (programming blank bytes is
+  a no-op); on byte-programmable parts it is really written — placing a
+  file so its padded tail lands on live data is a real overwrite.
+- **Auto-erase is still whole-chip** — erase granularity is the device, so
+  a partial write with erase enabled blank-slate-erases everything first.
+  The incremental-update workflow is erase once, then write regions with
+  `-e`/`--skip-erase` (alias `--no-erase`), valid while the target
+  regions are blank or the bits only transition one way.
+- **Word-organised devices require word-aligned ranges** — PICs and AVR
+  flash are addressed by word, so odd offsets or lengths are rejected
+  outright; the hardware cannot start a transfer mid-word and honouring
+  them would silently shift every byte. Byte-organised pages (AVR EEPROM,
+  SPI flash, parallel NOR) accept arbitrary byte ranges.
+- **Ranges are binary-only** — ihex/srec/jedec carry their own zero-based
+  addresses that do not compose with device ranges; the combination is
+  refused with an explanation rather than silently misplacing data. The
+  write-side check lives in the CLI itself because the CLI parses files and
+  passes raw bytes to `write_chip_bytes` — the core never sees the format
+  there (the read/verify paths are core-enforced since they receive the
+  format argument).
+- **Sink and analysis addressing** — inside the engine, block-sink offsets
+  are device-absolute (consumers subtract the range start for relative
+  indexing), which is what the word-organised compare-mask parity in
+  verify depends on: `first_verify_mismatch` keys low/high mask phase off
+  the absolute byte position. Stability-report positions are range-relative
+  (they index the output image, which is the range content).
+- GUI/TUI/batch surfaces are unchanged: they pass `None`/`0` and operate
+  full-device.
+
 ## Verbosity & logging
 
 The default `env_logger` filter is `warn`; `--verbose` raises it to `info`

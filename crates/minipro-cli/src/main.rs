@@ -48,6 +48,65 @@ fn main() -> ExitCode {
 }
 
 /// Parse an erase-value string: accepts "0xFF", "0x00", "255", "0", etc.
+/// Parse a byte-count/offset string: decimal by default, hex with a `0x`
+/// prefix, and binary K/M/G suffixes (1K = 1024). Examples: `0x100000`,
+/// `1048576`, `1M`, `512k`.
+fn parse_size(s: &str) -> Result<usize> {
+    let s = s.trim();
+    let (digits, mult) = match s.as_bytes().last() {
+        Some(b'K') | Some(b'k') => (&s[..s.len() - 1], 1usize << 10),
+        Some(b'M') | Some(b'm') => (&s[..s.len() - 1], 1usize << 20),
+        Some(b'G') | Some(b'g') => (&s[..s.len() - 1], 1usize << 30),
+        _ => (s, 1),
+    };
+    let base = if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        usize::from_str_radix(hex, 16)
+    } else {
+        digits.parse::<usize>()
+    }
+    .map_err(|e| anyhow::anyhow!("invalid size '{s}': {e}"))?;
+    Ok(base * mult)
+}
+
+/// Resolve `--offset`/`--length` against the device (page) size into a
+/// byte range. Returns `None` when neither flag is given — the operation
+/// then covers the whole device exactly as before.
+fn resolve_range(
+    offset: &Option<String>,
+    length: &Option<String>,
+    size: usize,
+) -> Result<Option<std::ops::Range<usize>>> {
+    if offset.is_none() && length.is_none() {
+        return Ok(None);
+    }
+    let start = match offset {
+        Some(o) => parse_size(o)?,
+        None => 0,
+    };
+    if start >= size {
+        anyhow::bail!("--offset {start:#x} is at or beyond the device size {size:#x}");
+    }
+    let end = match length {
+        Some(l) => {
+            let len = parse_size(l)?;
+            if len == 0 {
+                anyhow::bail!("--length must be greater than zero");
+            }
+            start
+                .checked_add(len)
+                .ok_or_else(|| anyhow::anyhow!("--offset + --length overflows"))?
+        }
+        None => size,
+    };
+    if end > size {
+        anyhow::bail!("range {start:#x}..{end:#x} extends past the device size {size:#x}");
+    }
+    Ok(Some(start..end))
+}
+
 fn parse_erase_value(s: &str) -> Result<u8> {
     let s = s.trim();
     let val = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
@@ -1295,12 +1354,37 @@ fn do_operations(
                 )
                 .unwrap_or_else(|_| ProgressStyle::default_bar()),
             );
+            if cli.length.is_some() {
+                anyhow::bail!(
+                    "--length is not meaningful for write — the file length determines                      the write (use --offset to place it, or truncate the file first)"
+                );
+            }
+            let write_offset = match &cli.offset {
+                Some(o) => parse_size(o)?,
+                None => 0,
+            };
+            // The CLI parses the file itself and passes raw bytes to
+            // write_chip_bytes, so the core never sees the format — the
+            // hex+offset rejection must happen here. Hex formats carry
+            // their own zero-based addresses that do not compose with
+            // device write offsets.
+            if write_offset > 0
+                && matches!(
+                    minipro_core::operations::effective_format(&cli.format, path),
+                    "ihex" | "srec" | "jedec"
+                )
+            {
+                anyhow::bail!(
+                    "--offset is binary-only: hex formats carry their own zero-based addresses                      that do not compose with device write offsets — write as binary"
+                );
+            }
             let stats = write_chip_bytes(
                 handle,
                 buf,
                 proto_page,
                 size_mismatch,
                 cli.skip_blank,
+                write_offset,
                 Some(&mut |done, total| {
                     pb.set_length(total as u64);
                     pb.set_position(done as u64);
@@ -1344,11 +1428,27 @@ fn do_operations(
                     )
                     .unwrap_or_else(|_| ProgressStyle::default_bar()),
                 );
+                // Verify covers the same placement the write used: file
+                // byte 0 compares against the device byte at the write
+                // offset. The file length (rounded up exactly as the write
+                // rounds) determines the coverage.
+                let verify_range = if write_offset > 0 {
+                    let dev = handle.device()?.clone();
+                    let cs = handle.protocol.effective_code_size(&dev) as usize;
+                    let dsize = match proto_page {
+                        0x01 => dev.data_memory_size as usize,
+                        _ => cs,
+                    };
+                    Some(write_offset..dsize)
+                } else {
+                    None
+                };
                 verify_chip(
                     handle,
                     path,
                     proto_page,
                     &cli.format,
+                    verify_range,
                     Some(&mut |done, total| {
                         pb.set_length(total as u64);
                         pb.set_position(done as u64);
@@ -1414,11 +1514,21 @@ fn do_operations(
                 )
                 .unwrap_or_else(|_| ProgressStyle::default_bar()),
             );
+            let range = {
+                let dev = handle.device()?.clone();
+                let cs = handle.protocol.effective_code_size(&dev) as usize;
+                let dsize = match proto_page {
+                    0x01 => dev.data_memory_size as usize,
+                    _ => cs,
+                };
+                resolve_range(&cli.offset, &cli.length, dsize)?
+            };
             let stats = read_chip(
                 handle,
                 path,
                 proto_page,
                 &cli.format,
+                range,
                 Some(&mut |done, total| {
                     pb.set_length(total as u64);
                     pb.set_position(done as u64);
@@ -1455,11 +1565,21 @@ fn do_operations(
             ProgressStyle::with_template("Verifying [{bar:40}] {percent}%  {bytes}/{total_bytes}")
                 .unwrap_or_else(|_| ProgressStyle::default_bar()),
         );
+        let range = {
+            let dev = handle.device()?.clone();
+            let cs = handle.protocol.effective_code_size(&dev) as usize;
+            let dsize = match proto_page {
+                0x01 => dev.data_memory_size as usize,
+                _ => cs,
+            };
+            resolve_range(&cli.offset, &cli.length, dsize)?
+        };
         verify_chip(
             handle,
             path,
             proto_page,
             &cli.format,
+            range,
             Some(&mut |done, total| {
                 pb.set_length(total as u64);
                 pb.set_position(done as u64);
@@ -2340,5 +2460,51 @@ mod tests {
         let err =
             apply_overrides(&mut dev, &["ovc_level=10".into()], ProgrammerModel::T76).unwrap_err();
         assert!(err.to_string().contains("out of range"), "{err:#}");
+    }
+    #[test]
+    fn parse_size_decimal_hex_suffixes() {
+        assert_eq!(parse_size("1024").unwrap(), 1024);
+        assert_eq!(parse_size("0x1000").unwrap(), 0x1000);
+        assert_eq!(parse_size("0X1000").unwrap(), 0x1000);
+        assert_eq!(parse_size("1K").unwrap(), 1024);
+        assert_eq!(parse_size("512k").unwrap(), 512 * 1024);
+        assert_eq!(parse_size("1M").unwrap(), 1024 * 1024);
+        assert_eq!(parse_size("2G").unwrap(), 2 << 30);
+        assert_eq!(parse_size("0x10K").unwrap(), 0x10 * 1024);
+        assert!(parse_size("").is_err());
+        assert!(parse_size("xyz").is_err());
+    }
+
+    #[test]
+    fn resolve_range_defaults_and_validation() {
+        let size = 8 * 1024 * 1024;
+        // Neither flag: whole device, no range object.
+        assert_eq!(resolve_range(&None, &None, size).unwrap(), None);
+        // Length only: from zero.
+        assert_eq!(
+            resolve_range(&None, &Some("1M".into()), size).unwrap(),
+            Some(0..1024 * 1024)
+        );
+        // Offset only: to end of device.
+        assert_eq!(
+            resolve_range(&Some("4M".into()), &None, size).unwrap(),
+            Some(4 * 1024 * 1024..size)
+        );
+        // Both.
+        assert_eq!(
+            resolve_range(&Some("0x1000".into()), &Some("0x2000".into()), size).unwrap(),
+            Some(0x1000..0x3000)
+        );
+        // End exactly at device size is legal.
+        assert_eq!(
+            resolve_range(&Some("4M".into()), &Some("4M".into()), size).unwrap(),
+            Some(4 * 1024 * 1024..size)
+        );
+        // Offset beyond the device.
+        assert!(resolve_range(&Some("16M".into()), &None, size).is_err());
+        // Range extending past the end.
+        assert!(resolve_range(&Some("4M".into()), &Some("8M".into()), size).is_err());
+        // Zero length.
+        assert!(resolve_range(&None, &Some("0".into()), size).is_err());
     }
 }

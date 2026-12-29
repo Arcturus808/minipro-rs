@@ -135,6 +135,21 @@ struct Cli {
     #[arg(short = 'f', long = "format", default_value = "auto", value_name = "FORMAT")]
     format: String,
 
+    /// Device offset for read/write/verify operations (hex 0x.. or decimal,
+    /// optional K/M/G binary suffix — e.g. 0x100000, 1M, 512K). The operation
+    /// covers [offset, offset+length) instead of the whole device. Alignment
+    /// to the device's natural granularity (flash pages, eMMC 512-byte
+    /// sectors) is the user's responsibility; aligned ranges are exact.
+    /// Partial writes do not erase — erase behavior is unchanged (-E/-e).
+    #[arg(long = "offset", value_name = "N")]
+    offset: Option<String>,
+
+    /// Number of bytes read/verify operations cover (default: to end of
+    /// device). Not meaningful for write — the file length determines the
+    /// write.
+    #[arg(long = "length", value_name = "N")]
+    length: Option<String>,
+
     /// Skip chip ID verification (read mode only; rejected for write/erase)
     #[arg(short = 'x', long = "skip-id", alias = "skip_id", action = ArgAction::SetTrue)]
     skip_id: bool,

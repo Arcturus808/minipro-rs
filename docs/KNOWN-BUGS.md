@@ -5,6 +5,24 @@ requirements. Extracted from AGENTS.md — check here before touching related
 code; several fixes document upstream C minipro behavior that must be
 preserved.
 
+## Write size validation happens after auto-erase, not before (ordering hazard)
+
+The CLI write flow erases the chip (auto-erase) *before* `write_chip` /
+`write_chip_bytes` validate the file size against the device — so a write
+that then fails the size-mismatch check (default `Error` policy: file and
+device sizes differ, or with `--offset` the file overflows the remaining
+space) leaves the chip erased but unwritten. The file is *read* before any
+erase (a missing file fails fast), but the size check is inside the write
+operation itself, downstream of the erase. Pre-existing behavior shared
+with upstream's structure, made slightly more visible by partial writes:
+an overflowing `--offset` write with auto-erase enabled destroys the chip
+contents before erroring. Workaround: `--size-ignore`/`--size-warn` are
+irrelevant here (the policy isn't the problem — ordering is); validate
+placement with arithmetic before writing, or use `-e`/`--skip-erase` when
+the target is pre-erased. A proper fix hoists the size validation ahead
+of the erase step; noted during the partial-ranges increment (2026-12),
+not yet fixed.
+
 ## PIC18 flash writes reset config to the erased state (documented behavior)
 
 On PIC18F1220 (pic_32 — and by extension the byte-oriented PIC18 config

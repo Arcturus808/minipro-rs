@@ -523,6 +523,7 @@ fn batch_write_single(
         config.page,
         config.size_mismatch,
         config.skip_blank,
+        0,
         None,
     )?;
 
@@ -542,7 +543,7 @@ fn batch_write_single(
 
         // Use verify_chip_bytes to verify against the patched buffer,
         // not the original file (which lacks the serial number).
-        verify_chip_bytes(handle, verify_buf.unwrap(), config.page, None)?;
+        verify_chip_bytes(handle, verify_buf.unwrap(), config.page, None, None)?;
     }
 
     // ── Protect on (after write + verify) ──────────────────────────────────
