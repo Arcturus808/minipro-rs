@@ -187,10 +187,131 @@ pub fn write_file(path: &Path, format: &str, data: &[u8], device_name: Option<&s
     .map_err(|e| reclassify_file_error(e, "cannot write", path))
 }
 
+/// Everything knowable about one read pass beyond its bytes — the
+/// foundation of memory-flat multi-pass stability checking.
+///
+/// Memory cost of producing one is O(one read block) regardless of device
+/// size. Divergence detection across passes needs no hashes: the first
+/// completed pass is already resident (it is the output image), so
+/// comparison passes byte-compare directly against it — exact, and
+/// cheaper than hashing at memory bandwidth.
+pub(crate) struct StreamPassOutcome {
+    /// CRC-32 (ISO-HDLC) of the whole image, computed incrementally —
+    /// bit-identical to checksumming the assembled buffer.
+    pub crc32: u32,
+    /// `Some(v)` when every byte of the pass was the same value `v`
+    /// (the blank-chip / not-responding signature).
+    pub uniform: Option<u8>,
+    /// Read-block granularity the pass was tiled with.
+    pub read_size: usize,
+    /// Total image size in bytes.
+    pub size: usize,
+}
+
+/// Block-at-a-time consumer for the streaming read engine: invoked with
+/// `(absolute_offset, block_bytes)` as each block arrives.
+type BlockSink<'a> = dyn FnMut(usize, &[u8]) -> Result<()> + 'a;
+
+/// Streaming read engine: one pass over the chip, block by block, invoking
+/// `sink` with `(absolute_offset, block_bytes)` as each block arrives.
+///
+/// The engine itself never materializes the image — whether the data ends
+/// up in memory, in a file, or nowhere (hash-only comparison passes) is
+/// the sink's choice. Sink errors abort the pass.
+pub(crate) fn read_pass_streaming(
+    handle: &mut MiniproHandle,
+    page: u8,
+    mut sink: Option<&mut BlockSink<'_>>,
+    mut progress: Option<&mut dyn FnMut(usize, usize)>,
+) -> Result<StreamPassOutcome> {
+    let device = handle.device()?.clone();
+    let code_size = handle.protocol.effective_code_size(&device) as usize;
+    let size = match page {
+        0x00 => code_size,
+        0x01 => device.data_memory_size as usize,
+        _ => code_size,
+    };
+
+    let read_size = if device.read_buffer_size > 0 {
+        effective_block_size(&device, device.read_buffer_size)
+    } else {
+        size
+    };
+
+    info!("Reading {} bytes...", size);
+    let total_blocks = if read_size > 0 {
+        size.div_ceil(read_size)
+    } else {
+        1
+    } as u32;
+    let use_word_addr = device.flags.data_org == DataOrg::Words && page == 0x00;
+
+    let crc32 = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC);
+    let mut crc32_digest = crc32.digest();
+    let mut uniform_value = 0u8;
+    let mut uniform_intact = true;
+    let mut any_bytes = false;
+    let mut offset = 0usize;
+    while offset < size {
+        let block = (read_size).min(size - offset);
+        let address = if use_word_addr {
+            (offset as u32) >> 1
+        } else {
+            offset as u32
+        };
+        let mut ds = DataSet {
+            data: vec![0u8; block],
+            address,
+            block_count: (block / 64) as u32,
+            page_type: page,
+            init: offset == 0,
+            total_blocks,
+        };
+        handle.protocol.read_block(&handle.usb, &device, &mut ds)?;
+
+        crc32_digest.update(&ds.data);
+        if uniform_intact && !ds.data.is_empty() {
+            if !any_bytes {
+                uniform_value = ds.data[0];
+                any_bytes = true;
+            }
+            if ds.data.iter().any(|&b| b != uniform_value) {
+                uniform_intact = false;
+            }
+        }
+        if let Some(ref mut s) = sink {
+            s(offset, &ds.data)?;
+        }
+        offset += block;
+        if let Some(ref mut f) = progress {
+            f(offset, size);
+        }
+    }
+
+    Ok(StreamPassOutcome {
+        crc32: crc32_digest.finalize(),
+        uniform: if any_bytes && uniform_intact {
+            Some(uniform_value)
+        } else {
+            None
+        },
+        read_size,
+        size,
+    })
+}
+
 /// Read chip memory and save to `path`.
 ///
 /// `format` controls the output file format: `"auto"` (default, detect from
 /// extension), `"bin"`, `"ihex"`, `"srec"`, or `"jedec"`.
+///
+/// Binary output is streamed block-by-block through a temporary sibling
+/// file renamed into place only on success — memory stays flat at any
+/// device size, and a failed read never leaves a partial image
+/// masquerading as a complete one (the target is only replaced after the
+/// read completes, matching the durability of the old write-at-end path).
+/// Text formats (`ihex`/`srec`/`jedec`) still buffer the whole image —
+/// their encoders need it, and they are small-device formats in practice.
 ///
 /// `progress` is an optional callback invoked after each block with
 /// `(bytes_done, total_bytes)`. Pass `None` to disable.
@@ -202,9 +323,87 @@ pub fn read_chip(
     progress: Option<&mut dyn FnMut(usize, usize)>,
 ) -> Result<OpStats> {
     let device_name = handle.device()?.name.clone();
-    let buf = read_chip_buffer(handle, page, progress)?;
-    write_file(path, format, &buf, Some(&device_name))?;
-    Ok(OpStats::from_buffer(&buf))
+    let stdout = path == Path::new("-");
+    let probe = if stdout { Path::new("stdout") } else { path };
+    let text_format = matches!(effective_format(format, probe), "ihex" | "srec" | "jedec");
+
+    if text_format {
+        let buf = read_chip_buffer(handle, page, progress)?;
+        write_file(path, format, &buf, Some(&device_name))?;
+        return Ok(OpStats::from_buffer(&buf));
+    }
+
+    // Binary streaming path. stdout has no rename semantics — stream it
+    // directly (partial output on mid-read failure is inherent to streams).
+    if stdout {
+        let stdout_lock = std::io::stdout();
+        let mut writer = BufWriter::new(stdout_lock.lock());
+        let outcome = read_pass_streaming(
+            handle,
+            page,
+            Some(&mut |_offset, data| {
+                writer.write_all(data).map_err(|e| {
+                    reclassify_file_error(e.into(), "cannot write", Path::new("stdout"))
+                })
+            }),
+            progress,
+        )?;
+        writer
+            .flush()
+            .map_err(|e| reclassify_file_error(e.into(), "cannot write", Path::new("stdout")))?;
+        return Ok(OpStats {
+            bytes: outcome.size,
+            crc32: outcome.crc32,
+        });
+    }
+
+    // File output: stream into a temp sibling, rename on success.
+    let mut tmp_name = path.as_os_str().to_os_string();
+    tmp_name.push(".minipro-partial");
+    let tmp_path = Path::new(&tmp_name).to_path_buf();
+
+    let result = (|| -> Result<StreamPassOutcome> {
+        let file = std::fs::File::create(&tmp_path)
+            .map_err(|e| reclassify_file_error(e.into(), "cannot write", &tmp_path))?;
+        let mut writer = BufWriter::new(file);
+        let outcome = read_pass_streaming(
+            handle,
+            page,
+            Some(&mut |_offset, data| {
+                writer
+                    .write_all(data)
+                    .map_err(|e| reclassify_file_error(e.into(), "cannot write", &tmp_path))
+            }),
+            progress,
+        )?;
+        writer
+            .flush()
+            .map_err(|e| reclassify_file_error(e.into(), "cannot write", &tmp_path))?;
+        Ok(outcome)
+    })();
+
+    match result {
+        Ok(outcome) => {
+            // Replace the target only after the read fully succeeded.
+            // Windows rename refuses an existing target — remove it first;
+            // this post-success window matches the old truncate-on-write
+            // durability exactly.
+            if path.exists() {
+                std::fs::remove_file(path)
+                    .map_err(|e| reclassify_file_error(e.into(), "cannot write", path))?;
+            }
+            std::fs::rename(&tmp_path, path)
+                .map_err(|e| reclassify_file_error(e.into(), "cannot write", path))?;
+            Ok(OpStats {
+                bytes: outcome.size,
+                crc32: outcome.crc32,
+            })
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            Err(e)
+        }
+    }
 }
 
 /// Read chip memory `passes` times, comparing passes for read-path
@@ -232,17 +431,90 @@ pub fn read_chip_stable(
         _ => code_size,
     };
     let total = pass_size.saturating_mul(passes);
-    let mut reads = Vec::with_capacity(passes);
+    let blank = device.blank_value as u8;
+
+    // Memory-flat multi-pass checking. The first completed pass streams
+    // into the output image (the consumer's inherent floor); every later
+    // pass byte-compares each block against that image as the data
+    // streams past, retaining only blocks that diverged. Steady-state
+    // cost is one image plus the divergent volume — replacing the old
+    // all-passes-resident design that held 5x device capacity before the
+    // analysis even started.
+    let mut image = vec![blank; pass_size];
+    let mut completed = 0usize;
+    let mut pass_crcs = Vec::new();
+    let mut pass_uniforms = Vec::new();
     let mut pass_errors = Vec::new();
     let mut first_error = None;
+    let mut divergent: std::collections::HashMap<(usize, usize), Vec<u8>> =
+        std::collections::HashMap::new();
+    let mut read_size = pass_size.max(1);
+
     for i in 0..passes {
         let base = i * pass_size;
-        let result = match progress.as_mut() {
-            Some(f) => read_chip_buffer(handle, page, Some(&mut |done, _| f(base + done, total))),
-            None => read_chip_buffer(handle, page, None),
+        let first = completed == 0;
+        let compacted = completed;
+        let has_progress = progress.is_some();
+        let mut progress_forward = |done: usize, _t: usize| {
+            if let Some(f) = progress.as_mut() {
+                f(base + done, total);
+            }
+        };
+        let result = if first {
+            // Not yet captured: stream this pass into the image buffer.
+            // A failure partway leaves partial data, but the first
+            // *completed* pass overwrites every block, so the buffer is
+            // never partially stale.
+            read_pass_streaming(
+                handle,
+                page,
+                Some(&mut |offset, data: &[u8]| {
+                    image[offset..offset + data.len()].copy_from_slice(data);
+                    Ok(())
+                }),
+                if has_progress {
+                    Some(&mut progress_forward)
+                } else {
+                    None
+                },
+            )
+        } else {
+            // Comparison pass: byte-compare each block against the
+            // captured image as it arrives, retaining divergent blocks.
+            // Retention is per-pass until the pass completes — a pass
+            // that fails partway contributes nothing to the analysis
+            // (the dense design never saw failed passes either).
+            let mut pass_retained: std::collections::HashMap<(usize, usize), Vec<u8>> =
+                std::collections::HashMap::new();
+            let r = read_pass_streaming(
+                handle,
+                page,
+                Some(&mut |offset, data: &[u8]| {
+                    if image[offset..offset + data.len()] != data[..] {
+                        pass_retained.insert((compacted, offset / read_size), data.to_vec());
+                    }
+                    Ok(())
+                }),
+                if has_progress {
+                    Some(&mut progress_forward)
+                } else {
+                    None
+                },
+            );
+            if r.is_ok() {
+                divergent.extend(pass_retained);
+            }
+            r
         };
         match result {
-            Ok(buf) => reads.push(buf),
+            Ok(outcome) => {
+                if first {
+                    read_size = outcome.read_size;
+                }
+                pass_crcs.push(outcome.crc32);
+                pass_uniforms.push(outcome.uniform);
+                completed += 1;
+            }
             Err(e) => {
                 pass_errors.push(format!("read pass {}: {}", i + 1, e));
                 if first_error.is_none() {
@@ -254,12 +526,20 @@ pub fn read_chip_stable(
             }
         }
     }
-    if reads.is_empty() {
+    if completed == 0 {
         return Err(first_error
             .unwrap_or_else(|| MiniproError::Protocol("no read passes completed".to_string())));
     }
-    let first = reads[0].clone();
-    let report = crate::health::build_report(
+    let mut sparse = crate::health::SparsePasses {
+        size: pass_size,
+        block_size: read_size,
+        pass1: image,
+        divergent,
+        pass_count: completed,
+        pass_crcs,
+        pass_uniforms,
+    };
+    let report = crate::health::build_report_sparse(
         device.name.clone(),
         pass_size,
         passes,
@@ -270,11 +550,18 @@ pub fn read_chip_stable(
             None
         },
         Vec::new(),
-        reads,
+        &sparse,
         pass_errors,
         None,
+        Vec::new(),
     );
-    let data = report.consensus.clone().unwrap_or(first);
+    // The effective image: majority-vote consensus when unstable (the
+    // report owns that copy), otherwise the first pass verbatim — moved
+    // back out of the sparse observation rather than cloned.
+    let data = match report.consensus {
+        Some(ref c) => c.clone(),
+        None => std::mem::take(&mut sparse.pass1),
+    };
     Ok((data, report))
 }
 
@@ -285,7 +572,7 @@ pub fn read_chip_stable(
 pub fn read_chip_buffer(
     handle: &mut MiniproHandle,
     page: u8,
-    mut progress: Option<&mut dyn FnMut(usize, usize)>,
+    progress: Option<&mut dyn FnMut(usize, usize)>,
 ) -> Result<Vec<u8>> {
     let device = handle.device()?.clone();
     let code_size = handle.protocol.effective_code_size(&device) as usize;
@@ -294,48 +581,16 @@ pub fn read_chip_buffer(
         0x01 => device.data_memory_size as usize,
         _ => code_size,
     };
-
-    let read_size = if device.read_buffer_size > 0 {
-        effective_block_size(&device, device.read_buffer_size)
-    } else {
-        size
-    };
-
-    info!("Reading {} bytes...", size);
     let mut buf = vec![device.blank_value as u8; size];
-    let total_blocks = if read_size > 0 {
-        size.div_ceil(read_size)
-    } else {
-        1
-    } as u32;
-    let mut offset = 0usize;
-
-    // Convert byte offset to word address when device uses 16-bit word
-    // organisation for code memory (matches C read_page_ram address shift).
-    let use_word_addr = device.flags.data_org == DataOrg::Words && page == 0x00;
-    while offset < size {
-        let block = (read_size).min(size - offset);
-        let address = if use_word_addr {
-            (offset as u32) >> 1
-        } else {
-            offset as u32
-        };
-        let mut ds = DataSet {
-            data: vec![0u8; block],
-            address,
-            block_count: (block / 64) as u32,
-            page_type: page,
-            init: offset == 0,
-            total_blocks,
-        };
-        handle.protocol.read_block(&handle.usb, &device, &mut ds)?;
-        buf[offset..offset + block].copy_from_slice(&ds.data);
-        offset += block;
-        if let Some(ref mut f) = progress {
-            f(offset, size);
-        }
-    }
-
+    read_pass_streaming(
+        handle,
+        page,
+        Some(&mut |offset, data| {
+            buf[offset..offset + data.len()].copy_from_slice(data);
+            Ok(())
+        }),
+        progress,
+    )?;
     Ok(buf)
 }
 
@@ -3132,11 +3387,60 @@ pub fn health_check(
     }
 
     // ── Full-read passes ────────────────────────────────────────────────
-    let mut reads = Vec::with_capacity(read_passes);
+    // Same memory-flat machinery as read_chip_stable: first completed
+    // pass streams into a scratch image, later passes byte-compare and
+    // retain only divergent blocks. The scratch is transient analysis
+    // state — one capacity where the old design held one per pass.
+    let blank = device.blank_value as u8;
+    let mut scratch = vec![blank; size];
+    let mut completed = 0usize;
+    let mut pass_crcs = Vec::new();
+    let mut pass_uniforms = Vec::new();
     let mut pass_errors = Vec::new();
+    let mut divergent: std::collections::HashMap<(usize, usize), Vec<u8>> =
+        std::collections::HashMap::new();
+    let mut read_size = size.max(1);
     for i in 0..read_passes {
-        match read_chip_buffer(handle, 0x00, None) {
-            Ok(buf) => reads.push(buf),
+        let first = completed == 0;
+        let compacted = completed;
+        let result = if first {
+            read_pass_streaming(
+                handle,
+                0x00,
+                Some(&mut |offset, data: &[u8]| {
+                    scratch[offset..offset + data.len()].copy_from_slice(data);
+                    Ok(())
+                }),
+                None,
+            )
+        } else {
+            let mut pass_retained: std::collections::HashMap<(usize, usize), Vec<u8>> =
+                std::collections::HashMap::new();
+            let r = read_pass_streaming(
+                handle,
+                0x00,
+                Some(&mut |offset, data: &[u8]| {
+                    if scratch[offset..offset + data.len()] != data[..] {
+                        pass_retained.insert((compacted, offset / read_size), data.to_vec());
+                    }
+                    Ok(())
+                }),
+                None,
+            );
+            if r.is_ok() {
+                divergent.extend(pass_retained);
+            }
+            r
+        };
+        match result {
+            Ok(outcome) => {
+                if first {
+                    read_size = outcome.read_size;
+                }
+                pass_crcs.push(outcome.crc32);
+                pass_uniforms.push(outcome.uniform);
+                completed += 1;
+            }
             Err(e) => pass_errors.push(format!("read pass {}: {}", i + 1, e)),
         }
         done += 1;
@@ -3150,15 +3454,24 @@ pub fn health_check(
     } else {
         None
     };
-    Ok(crate::health::build_report(
+    Ok(crate::health::build_report_sparse(
         device.name.clone(),
         size,
         read_passes,
         chip_ids,
         expected,
         chip_id_errors,
-        reads,
+        &crate::health::SparsePasses {
+            size,
+            block_size: read_size,
+            pass1: scratch,
+            divergent,
+            pass_count: completed,
+            pass_crcs,
+            pass_uniforms,
+        },
         pass_errors,
         reference.map(|r| r.to_vec()),
+        Vec::new(),
     ))
 }
