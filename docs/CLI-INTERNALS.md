@@ -5,6 +5,37 @@ AGENTS.md. For flag-semantics history (`-x`/`-y`, `--vcc`/`--vdd`/`--vpp`
 override tables, VCC override warning, `can_erase` handling) see
 `docs/KNOWN-BUGS.md` — those fixes encode behavior that must be preserved.
 
+## Read output durability & the streaming read engine
+
+All read paths in `minipro-core` run through `read_pass_streaming`, a
+block-sink engine that never materializes the image itself — where bytes
+land is the sink's choice. Consequences visible at the CLI surface:
+
+- **Binary reads to a file stream through a temp sibling** — data is
+  written to `<target>.minipro-partial` as it arrives and the temp file is
+  renamed over the target only after the read fully succeeds. A failed or
+  interrupted read therefore never leaves a partial image masquerading as a
+  complete one, and never truncates a pre-existing target file (the temp
+  file is cleaned up on error; a killed process may orphan it — the
+  `.minipro-partial` suffix makes those recognizable). One edge flip
+  versus the legacy write-at-end path: the target *directory* must be
+  writable even when the target file itself already is, because the temp
+  sibling is created alongside it.
+- **`-r -` (stdout) streams directly** with no rename semantics — a
+  mid-read failure can mean partial stdout output, inherent to streams.
+  Informational output stays on stderr, so the piped byte stream is clean.
+- **Text formats (ihex/srec/jedec) still buffer the whole image** — the
+  encoders need it; they are small-device formats in practice.
+- **Multi-pass stability reads hold one image, not five** — the first
+  completed pass is the output image; later passes byte-compare each block
+  against it as data streams past and retain only divergent blocks, so
+  memory is O(capacity + divergent volume) instead of O(passes × capacity).
+  Majority-vote, flip-direction, and health-report semantics are unchanged
+  bit-for-bit (the dense→sparse equivalence is pinned by the health test
+  suite plus sparse-machinery unit tests in `health.rs`). Pathological
+  worst case — every block diverging in every pass — converges back to the
+  old passes×capacity cost by construction; it is never worse.
+
 ## Verbosity & logging
 
 The default `env_logger` filter is `warn`; `--verbose` raises it to `info`
