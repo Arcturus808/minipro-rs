@@ -1290,6 +1290,61 @@ fn do_operations(
                 (buf, size_mismatch)
             };
 
+            // ── Validate everything that can fail the write BEFORE any erase ──
+            // Historically the size-mismatch check lived inside the write
+            // operation, downstream of the auto-erase — a failing write left
+            // the chip erased but unwritten. All write-failing validation now
+            // happens here, before the hardware is touched destructively.
+            if cli.length.is_some() {
+                anyhow::bail!(
+                    "--length is not meaningful for write — the file length determines the write (use --offset to place it, or truncate the file first)"
+                );
+            }
+            let write_offset = match &cli.offset {
+                Some(o) => parse_size(o)?,
+                None => 0,
+            };
+            // The CLI parses the file itself and passes raw bytes to
+            // write_chip_bytes, so the core never sees the format — the
+            // hex+offset rejection must happen here. Hex formats carry
+            // their own zero-based addresses that do not compose with
+            // device write offsets.
+            if write_offset > 0
+                && matches!(
+                    minipro_core::operations::effective_format(&cli.format, path),
+                    "ihex" | "srec" | "jedec"
+                )
+            {
+                anyhow::bail!(
+                    "--offset is binary-only: hex formats carry their own zero-based addresses that do not compose with device write offsets — write as binary"
+                );
+            }
+            {
+                let device = handle.device()?.clone();
+                let code_size = handle.protocol.effective_code_size(&device) as usize;
+                let dev_size = match proto_page {
+                    0x01 => device.data_memory_size as usize,
+                    _ => code_size,
+                };
+                if write_offset >= dev_size {
+                    anyhow::bail!(
+                        "--offset {write_offset:#x} is at or beyond the device size {dev_size:#x}"
+                    );
+                }
+                // Bail only on the hard-error case; the Warn/Notice output is
+                // produced inside the write operation itself (it runs the
+                // same shared check) so it is not printed twice.
+                if let Err(e) = minipro_core::operations::check_write_size(
+                    buf.len(),
+                    dev_size - write_offset,
+                    write_offset,
+                    "buffer",
+                    size_mismatch,
+                ) {
+                    anyhow::bail!(e);
+                }
+            }
+
             // ── Protect off (before erase/write) ──────────────────────────────
             // T76 + off_protect_before: auto-unprotect regardless of -u flag.
             // The firmware needs this before erase for protected parallel-NOR.
@@ -1354,30 +1409,6 @@ fn do_operations(
                 )
                 .unwrap_or_else(|_| ProgressStyle::default_bar()),
             );
-            if cli.length.is_some() {
-                anyhow::bail!(
-                    "--length is not meaningful for write — the file length determines                      the write (use --offset to place it, or truncate the file first)"
-                );
-            }
-            let write_offset = match &cli.offset {
-                Some(o) => parse_size(o)?,
-                None => 0,
-            };
-            // The CLI parses the file itself and passes raw bytes to
-            // write_chip_bytes, so the core never sees the format — the
-            // hex+offset rejection must happen here. Hex formats carry
-            // their own zero-based addresses that do not compose with
-            // device write offsets.
-            if write_offset > 0
-                && matches!(
-                    minipro_core::operations::effective_format(&cli.format, path),
-                    "ihex" | "srec" | "jedec"
-                )
-            {
-                anyhow::bail!(
-                    "--offset is binary-only: hex formats carry their own zero-based addresses                      that do not compose with device write offsets — write as binary"
-                );
-            }
             let stats = write_chip_bytes(
                 handle,
                 buf,

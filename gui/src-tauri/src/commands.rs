@@ -2001,6 +2001,51 @@ pub fn file_exists(path: String) -> Result<bool, String> {
     Ok(std::path::Path::new(&path).exists())
 }
 
+/// Validate a write's size before the operation sequence reaches the
+/// auto-erase: the mismatch check inside the write operations is downstream
+/// of the erase, so a wrong-sized input would otherwise leave the chip
+/// erased but unwritten (the hazard the CLI fixed by hoisting the same
+/// shared check ahead of its erase). Only hard errors abort here; the Warn
+/// output still surfaces from the write itself, so it is not duplicated.
+/// Hex parses produce device-sized images and can never mismatch — only
+/// binary files can, and their buffer length is the file length, so
+/// metadata is enough; every input file is at least existence-checked so a
+/// missing file also fails before the erase rather than after it.
+fn precheck_write_size(
+    handle: &minipro_core::MiniproHandle,
+    device: &minipro_core::device::Device,
+    page: u8,
+    format: &str,
+    file: Option<&std::path::Path>,
+    buffer_len: Option<usize>,
+    size_mismatch: minipro_core::operations::SizeMismatch,
+) -> Result<(), String> {
+    let cs = handle.protocol.effective_code_size(device) as usize;
+    let dev_size = match page {
+        0x01 => device.data_memory_size as usize,
+        _ => cs,
+    };
+    let mut buf_len = buffer_len;
+    if let Some(p) = file {
+        match std::fs::metadata(p) {
+            Err(e) => return Err(format!("cannot access {:?}: {}", p, e)),
+            Ok(m) => {
+                if minipro_core::operations::effective_format(format, p) == "bin" {
+                    buf_len = Some(m.len() as usize);
+                }
+            }
+        }
+    }
+    if let Some(len) = buf_len {
+        if let Err(e) =
+            minipro_core::operations::check_write_size(len, dev_size, 0, "buffer", size_mismatch)
+        {
+            return Err(e.to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Write file to chip memory.
 #[tauri::command]
 pub async fn do_write(
@@ -2034,6 +2079,15 @@ pub async fn do_write(
         let device = Arc::new(device);
         let page = parse_page(&options_clone.page)?;
         let size_mismatch = parse_size_mismatch(&options_clone.size_mismatch)?;
+        precheck_write_size(
+            &handle,
+            &device,
+            page,
+            &options_clone.format,
+            Some(std::path::Path::new(&path_clone)),
+            None,
+            size_mismatch,
+        )?;
         let op_name = "write".to_string();
 
         let result = (|| {
@@ -2211,6 +2265,15 @@ pub async fn do_batch_write_chip(
         let device = Arc::new(device);
         let page = parse_page(&options_clone.page)?;
         let size_mismatch = parse_size_mismatch(&options_clone.size_mismatch)?;
+        precheck_write_size(
+            &handle,
+            &device,
+            page,
+            &options_clone.format,
+            Some(std::path::Path::new(&path_clone)),
+            None,
+            size_mismatch,
+        )?;
         let op_name = format!("write (chip {})", chipNumber);
 
         emit_log(&window_clone, "info", &format!("── Chip {} ──", chipNumber));
@@ -2507,6 +2570,15 @@ pub async fn do_write_bytes(
         let device = Arc::new(device);
         let page = parse_page(&options_clone.page)?;
         let size_mismatch = parse_size_mismatch(&options_clone.size_mismatch)?;
+        precheck_write_size(
+            &handle,
+            &device,
+            page,
+            &options_clone.format,
+            None,
+            Some(bytes.len()),
+            size_mismatch,
+        )?;
         let op_name = "write".to_string();
 
         let result = (|| {

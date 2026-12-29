@@ -17,6 +17,8 @@
 - **Write-config confirmation warning reworded around the write's actual effect** — the never-read warning previously opened with "The chip has not been read", framing the hazard as a skipped procedural step and inviting the misreading that a read operation was being warned about during a write. It now leads with what the write will do — the panel values are database defaults that may not match the chip, writing replaces every fuse and lock bit with them including untouched bits — and presents reading first as the remedy, with the ordering note that edits must come after the read. The warning also gains a "Caution:" signal word, completing a severity tier system with the sibling "Warning:" block (dangerous fuse bits) that renders alongside it for AVR devices: caution for the usually-recoverable blind-defaults write, warning for the direct ISP-bricking vector.
 ### Fixed
 
+- **Write size validation now happens before auto-erase, not after** — a write that failed the size-mismatch check previously erased the chip first and then errored, leaving it blank. The CLI validates right after reading the input file; the GUI and TUI validate before the operation's protect-off/erase sequence. Binary file sizes come from filesystem metadata (no double-read), and hex inputs are exempt by construction since their parses always produce device-sized images. A rejected write now leaves the chip byte-identical.
+
 - **Unsupported erase no longer reports success in the GUI or TUI** — the Erase operation is disabled for devices whose database entry does not support electrical erase, with an explanation for UV EPROMs. The backends reject direct erase requests for those devices instead of treating the core's skipped erase as success.
 
 ## [0.17.0] - 2026-12-23
