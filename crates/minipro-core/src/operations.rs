@@ -674,6 +674,53 @@ pub fn read_chip_buffer(
     Ok(buf)
 }
 
+/// Evaluate the write size-mismatch policy for `buf_len` bytes written at
+/// `offset` into `avail` bytes of remaining device space. Shared by the
+/// write operations and the CLI's pre-erase validation — the check must run
+/// before the CLI's auto-erase, not only inside the write where it
+/// historically lived (a failing write otherwise left the chip erased but
+/// unwritten).
+///
+/// With an offset the file is explicitly placed, so being smaller than the
+/// remaining space is the normal case and only overflowing the device end
+/// counts as a mismatch. Returns `Err` for the `Error` policy with a
+/// mismatch, `Ok(Some(warning))` for `Warn` with a mismatch (the caller
+/// decides when to surface it), `Ok(None)` otherwise.
+pub fn check_write_size(
+    buf_len: usize,
+    avail: usize,
+    offset: usize,
+    noun: &str,
+    policy: SizeMismatch,
+) -> Result<Option<String>> {
+    let mismatched = if offset > 0 {
+        buf_len > avail
+    } else {
+        buf_len != avail
+    };
+    if !mismatched {
+        return Ok(None);
+    }
+    match policy {
+        SizeMismatch::Error => {
+            let what = if offset > 0 {
+                "remaining device space"
+            } else {
+                "device size"
+            };
+            Err(MiniproError::FileFormat(format!(
+                "{} size {} does not match {} {}. Set Size Diff to 'Warn' or 'Ignore' to proceed.",
+                noun, buf_len, what, avail
+            )))
+        }
+        SizeMismatch::Warn => Ok(Some(format!(
+            "Warning: {} size {} does not match device size {}; padding/truncating",
+            noun, buf_len, avail
+        ))),
+        SizeMismatch::Ignore => Ok(None),
+    }
+}
+
 /// Write `path` to chip memory.
 ///
 /// `format` controls how the input file is parsed: `"auto"` (default, detect
@@ -727,38 +774,11 @@ pub fn write_chip(
 
     let mut buf = read_file(path, format, size, device.blank_value as u8)?;
 
-    // Size mismatch check (most relevant for raw binary files). With a
-    // write offset the file is explicitly placed, so being smaller than
-    // the remaining space is the normal case, not a mismatch — only
-    // overflowing the device end is one.
-    let mismatched = if offset > 0 {
-        buf.len() > avail
-    } else {
-        buf.len() != avail
-    };
-    if mismatched {
-        match size_mismatch {
-            SizeMismatch::Error => {
-                let what = if offset > 0 {
-                    "remaining device space"
-                } else {
-                    "device size"
-                };
-                return Err(MiniproError::FileFormat(format!(
-                    "file size {} does not match {} {}. \
-Set Size Diff to 'Warn' or 'Ignore' to proceed.",
-                    buf.len(),
-                    what,
-                    avail
-                )));
-            }
-            SizeMismatch::Warn => crate::outln!(
-                "Warning: file size {} does not match device size {}; padding/truncating",
-                buf.len(),
-                avail
-            ),
-            SizeMismatch::Ignore => {}
-        }
+    // Size mismatch check (most relevant for raw binary files) — the
+    // policy logic is shared with the CLI's pre-erase validation; see
+    // check_write_size.
+    if let Some(warning) = check_write_size(buf.len(), avail, offset, "file", size_mismatch)? {
+        crate::outln!("{}", warning);
     }
 
     // When the file is smaller than the device, only write the file's bytes
@@ -897,36 +917,9 @@ pub fn write_chip_bytes(
     // Space available for the write — see write_chip.
     let avail = size - offset;
 
-    // Size mismatch check — see write_chip: with an offset only overflow
-    // of the device end counts as a mismatch.
-    let mismatched = if offset > 0 {
-        buf.len() > avail
-    } else {
-        buf.len() != avail
-    };
-    if mismatched {
-        match size_mismatch {
-            SizeMismatch::Error => {
-                let what = if offset > 0 {
-                    "remaining device space"
-                } else {
-                    "device size"
-                };
-                return Err(MiniproError::FileFormat(format!(
-                    "buffer size {} does not match {} {}. \
-Set Size Diff to 'Warn' or 'Ignore' to proceed.",
-                    buf.len(),
-                    what,
-                    avail
-                )));
-            }
-            SizeMismatch::Warn => crate::outln!(
-                "Warning: buffer size {} does not match device size {}; padding/truncating",
-                buf.len(),
-                avail
-            ),
-            SizeMismatch::Ignore => {}
-        }
+    // Size mismatch check — shared policy logic, see check_write_size.
+    if let Some(warning) = check_write_size(buf.len(), avail, offset, "buffer", size_mismatch)? {
+        crate::outln!("{}", warning);
     }
 
     // Reduce transfer size when buffer is smaller than device (see write_chip).

@@ -430,6 +430,42 @@ fn run_in_transaction(
             if !matches!(input, OpInput::File(_) | OpInput::Buffer(_)) {
                 return Err("write needs a file path or a buffer".into());
             }
+            // Validate the write size before anything destructive — the
+            // mismatch check inside the write operations is downstream of
+            // the auto-erase, so a wrong-sized file would otherwise leave
+            // the chip erased but unwritten (same hazard the CLI fixed by
+            // hoisting the check ahead of its erase). Only hard errors
+            // abort here; the warning path still surfaces from the write.
+            {
+                let cs = h.protocol.effective_code_size(&device) as usize;
+                let dev_size = match o.page {
+                    0x01 => device.data_memory_size as usize,
+                    _ => cs,
+                };
+                // Hex parses produce device-sized images and can never
+                // mismatch — only binary files can, and their buffer
+                // length is the file length, so metadata is enough.
+                let buf_len = match &input {
+                    OpInput::Buffer(buf) => Some(buf.len()),
+                    OpInput::File(p)
+                        if minipro_core::operations::effective_format(o.format, p) == "bin" =>
+                    {
+                        std::fs::metadata(p).ok().map(|m| m.len() as usize)
+                    }
+                    _ => None,
+                };
+                if let Some(len) = buf_len {
+                    if let Err(e) = minipro_core::operations::check_write_size(
+                        len,
+                        dev_size,
+                        0,
+                        "buffer",
+                        size_diff(o.size_diff),
+                    ) {
+                        return Err(e.to_string());
+                    }
+                }
+            }
             // Protect-off before erase/write — T76 always honors
             // off_protect_before; other models need the user's checkbox.
             // Mirrors the GUI's do_write.

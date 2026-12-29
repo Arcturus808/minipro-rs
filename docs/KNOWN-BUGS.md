@@ -5,23 +5,32 @@ requirements. Extracted from AGENTS.md — check here before touching related
 code; several fixes document upstream C minipro behavior that must be
 preserved.
 
-## Write size validation happens after auto-erase, not before (ordering hazard)
+## Write size validation happened after auto-erase, not before (fixed)
 
-The CLI write flow erases the chip (auto-erase) *before* `write_chip` /
-`write_chip_bytes` validate the file size against the device — so a write
-that then fails the size-mismatch check (default `Error` policy: file and
-device sizes differ, or with `--offset` the file overflows the remaining
-space) leaves the chip erased but unwritten. The file is *read* before any
-erase (a missing file fails fast), but the size check is inside the write
-operation itself, downstream of the erase. Pre-existing behavior shared
-with upstream's structure, made slightly more visible by partial writes:
-an overflowing `--offset` write with auto-erase enabled destroys the chip
-contents before erroring. Workaround: `--size-ignore`/`--size-warn` are
-irrelevant here (the policy isn't the problem — ordering is); validate
-placement with arithmetic before writing, or use `-e`/`--skip-erase` when
-the target is pre-erased. A proper fix hoists the size validation ahead
-of the erase step; noted during the partial-ranges increment (2026-12),
-not yet fixed.
+The CLI write flow used to erase the chip (auto-erase) *before*
+`write_chip` / `write_chip_bytes` validated the file size against the
+device — so a write that then failed the size-mismatch check (default
+`Error` policy: file and device sizes differ, or with `--offset` the file
+overflows the remaining space) left the chip erased but unwritten. The
+same ordering existed in the GUI and TUI write operations, which sequence
+the erase inside the operation. Fixed in 2026-12: the mismatch policy
+logic is factored into `check_write_size` in core (shared, so the
+evaluation cannot drift), and every write surface validates before
+anything destructive — CLI right after reading the input file, GUI/TUI
+before the protect-off/erase sequence. Two structural facts make the
+frontend pre-checks cheap: hex-format parses produce device-sized images
+and therefore can never mismatch (only binary files can, and their buffer
+length is the file length, so filesystem metadata suffices — no double
+parse), and buffer writes know their length trivially. The pre-checks bail
+only on the hard-error case; Warn-policy output is still produced inside
+the write operation itself so it is not printed twice. Hardware-verified
+on W25Q64BV: overflowing and undersized writes with auto-erase enabled
+are rejected with the chip content byte-identical before and after.
+Lesson encoded: validation that can fail an operation belongs before the
+first destructive step of that operation, and when inserting code above a
+function, beware displacing its doc comments and attributes (`#[allow]`,
+`#[tauri::command]`) — both happened during this fix and were caught by
+clippy and the Tauri macro expansion respectively.
 
 ## PIC18 flash writes reset config to the erased state (documented behavior)
 
