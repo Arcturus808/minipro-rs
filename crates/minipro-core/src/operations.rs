@@ -511,6 +511,12 @@ pub fn read_chip_stable(
     let mut divergent: std::collections::HashMap<(usize, usize), Vec<u8>> =
         std::collections::HashMap::new();
     let mut read_size = pass_size.max(1);
+    // Sparse retention is memory-flat only while divergence is sparse — a
+    // chip flaky enough that most blocks diverge most passes accumulates
+    // back toward passes×capacity. The budget caps retention; hitting it
+    // aborts the operation's remaining passes (see DivergenceBudget).
+    let mut budget = crate::health::DivergenceBudget::from_env();
+    let mut divergence_capped = false;
 
     for i in 0..passes {
         let base = i * pass_size;
@@ -550,6 +556,12 @@ pub fn read_chip_stable(
             // (the dense design never saw failed passes either).
             let mut pass_retained: std::collections::HashMap<(usize, usize), Vec<u8>> =
                 std::collections::HashMap::new();
+            let mut cap_hit = false;
+            // Per-pass accounting: retention is validated against the cap
+            // as it accumulates but committed to the budget only when the
+            // pass completes — a pass failing partway drops its blocks,
+            // and the budget must not keep charging for dropped memory.
+            let mut pass_reserved = 0usize;
             let r = read_pass_streaming(
                 handle,
                 page,
@@ -557,7 +569,15 @@ pub fn read_chip_stable(
                 Some(&mut |offset, data: &[u8]| {
                     let rel = offset - range_start;
                     if image[rel..rel + data.len()] != data[..] {
-                        pass_retained.insert((compacted, rel / read_size), data.to_vec());
+                        if budget.fits(pass_reserved + data.len()) {
+                            pass_reserved += data.len();
+                            pass_retained.insert((compacted, rel / read_size), data.to_vec());
+                        } else {
+                            cap_hit = true;
+                            return Err(MiniproError::Protocol(
+                                "divergence retention cap exceeded".to_string(),
+                            ));
+                        }
                     }
                     Ok(())
                 }),
@@ -568,7 +588,11 @@ pub fn read_chip_stable(
                 },
             );
             if r.is_ok() {
+                budget.commit(pass_reserved);
                 divergent.extend(pass_retained);
+            }
+            if cap_hit {
+                divergence_capped = true;
             }
             r
         };
@@ -582,19 +606,33 @@ pub fn read_chip_stable(
                 completed += 1;
             }
             Err(e) => {
-                pass_errors.push(format!("read pass {}: {}", i + 1, e));
-                if first_error.is_none() {
-                    first_error = Some(e);
+                // A cap abort is a deliberate stop, not a pass failure —
+                // the pass error list stays clean for real read errors.
+                if !divergence_capped {
+                    pass_errors.push(format!("read pass {}: {}", i + 1, e));
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
                 }
                 if let Some(f) = progress.as_mut() {
                     f(base + pass_size, total);
                 }
             }
         }
+        if divergence_capped {
+            break;
+        }
     }
     if completed == 0 {
         return Err(first_error
             .unwrap_or_else(|| MiniproError::Protocol("no read passes completed".to_string())));
+    }
+    let mut notes = Vec::new();
+    if divergence_capped {
+        notes.push(format!(
+ "divergence retention cap ({:.0} MB) exceeded — this chip is too unstable for exact analysis, so the remaining passes were skipped. The image is the first completed pass; treat the chip as unreadably unstable and reseat or replace it rather than trusting any read.",
+ budget.cap() as f64 / 1048576.0
+        ));
     }
     let mut sparse = crate::health::SparsePasses {
         size: pass_size,
@@ -619,7 +657,7 @@ pub fn read_chip_stable(
         &sparse,
         pass_errors,
         None,
-        Vec::new(),
+        notes,
     );
     // The effective image: majority-vote consensus when unstable (the
     // report owns that copy), otherwise the first pass verbatim — moved
@@ -672,6 +710,42 @@ pub fn read_chip_buffer(
         progress,
     )?;
     Ok(buf)
+}
+
+/// Conservative transfer-throughput constant for cost estimates:
+/// 0.7 MB/s, measured on a T48 reading SPI flash (W25Q64BV, 2026-12).
+/// Protocol transaction overhead dominates USB2 bulk bandwidth on every
+/// programmer family, so this is orders of magnitude below the USB pipe —
+/// and deliberately universal rather than per-device: estimates are for
+/// "this is how long your coffee break is" warnings, not benchmarks.
+pub const ESTIMATED_TRANSFER_BYTES_PER_SEC: u64 = 700_000;
+
+/// Estimated seconds for a transfer of `bytes`, rounded up.
+pub fn estimate_transfer_seconds(bytes: u64) -> u64 {
+    bytes.div_ceil(ESTIMATED_TRANSFER_BYTES_PER_SEC)
+}
+
+/// Format a byte count for cost warnings (e.g. `256 MB`, `1.5 GB`).
+pub fn format_size_iec(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+    } else if bytes >= 1 << 20 {
+        format!("{:.0} MB", bytes as f64 / (1u64 << 20) as f64)
+    } else {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    }
+}
+
+/// Format a duration for cost warnings (e.g. `about 4 minutes`,
+/// `about 2 hours`).
+pub fn format_duration_estimate(seconds: u64) -> String {
+    if seconds >= 5400 {
+        format!("about {:.1} hours", seconds as f64 / 3600.0)
+    } else if seconds >= 90 {
+        format!("about {} minutes", seconds.div_ceil(60))
+    } else {
+        format!("about {} seconds", seconds)
+    }
 }
 
 /// Evaluate the write size-mismatch policy for `buf_len` bytes written at
@@ -1796,6 +1870,50 @@ mod tests {
             name: name.to_string(),
             value,
         }
+    }
+
+    // ── cost model ──────────────────────────────────────────────────────
+
+    #[test]
+    fn test_estimate_transfer_seconds_rounds_up() {
+        assert_eq!(estimate_transfer_seconds(0), 0);
+        assert_eq!(estimate_transfer_seconds(1), 1);
+        assert_eq!(
+            estimate_transfer_seconds(ESTIMATED_TRANSFER_BYTES_PER_SEC),
+            1
+        );
+        assert_eq!(
+            estimate_transfer_seconds(ESTIMATED_TRANSFER_BYTES_PER_SEC + 1),
+            2
+        );
+    }
+
+    #[test]
+    fn test_estimate_transfer_seconds_large_device_scale() {
+        // The anchoring measurement: 4 MiB in 5.8 s on a T48 reading
+        // W25Q64BV — 0.7 MB/s. A 32 GB eMMC must project to hours, which
+        // is the entire point of the guardrail.
+        let gib32 = 32u64 * 1024 * 1024 * 1024;
+        let secs = estimate_transfer_seconds(gib32);
+        assert!(secs > 12 * 3600, "32 GB should exceed 12 h, got {secs}");
+        // 8 MB SPI flash: seconds, not minutes — no warning territory.
+        assert!(estimate_transfer_seconds(8 * 1024 * 1024) < 30);
+    }
+
+    #[test]
+    fn test_format_size_iec() {
+        assert_eq!(format_size_iec(512 * 1024), "512 KB");
+        assert_eq!(format_size_iec(256 * 1024 * 1024), "256 MB");
+        assert_eq!(format_size_iec(1536 * 1024 * 1024), "1.5 GB");
+        assert_eq!(format_size_iec(8 * 1024 * 1024), "8 MB");
+    }
+
+    #[test]
+    fn test_format_duration_estimate() {
+        assert_eq!(format_duration_estimate(45), "about 45 seconds");
+        assert_eq!(format_duration_estimate(300), "about 5 minutes");
+        assert_eq!(format_duration_estimate(301), "about 6 minutes");
+        assert_eq!(format_duration_estimate(7200), "about 2.0 hours");
     }
 
     // ── merge_fuse_write_value ───────────────────────────────────────────
@@ -3526,6 +3644,10 @@ pub fn health_check(
     let mut divergent: std::collections::HashMap<(usize, usize), Vec<u8>> =
         std::collections::HashMap::new();
     let mut read_size = size.max(1);
+    // Same divergence-retention cap as read_chip_stable — a hopeless chip
+    // must not grow memory back toward passes×capacity.
+    let mut budget = crate::health::DivergenceBudget::from_env();
+    let mut divergence_capped = false;
     for i in 0..read_passes {
         let first = completed == 0;
         let compacted = completed;
@@ -3543,20 +3665,36 @@ pub fn health_check(
         } else {
             let mut pass_retained: std::collections::HashMap<(usize, usize), Vec<u8>> =
                 std::collections::HashMap::new();
+            let mut cap_hit = false;
+            // Per-pass accounting, as in read_chip_stable: incomplete-pass
+            // retention is dropped memory and must not consume budget.
+            let mut pass_reserved = 0usize;
             let r = read_pass_streaming(
                 handle,
                 0x00,
                 None,
                 Some(&mut |offset, data: &[u8]| {
                     if scratch[offset..offset + data.len()] != data[..] {
-                        pass_retained.insert((compacted, offset / read_size), data.to_vec());
+                        if budget.fits(pass_reserved + data.len()) {
+                            pass_reserved += data.len();
+                            pass_retained.insert((compacted, offset / read_size), data.to_vec());
+                        } else {
+                            cap_hit = true;
+                            return Err(MiniproError::Protocol(
+                                "divergence retention cap exceeded".to_string(),
+                            ));
+                        }
                     }
                     Ok(())
                 }),
                 None,
             );
             if r.is_ok() {
+                budget.commit(pass_reserved);
                 divergent.extend(pass_retained);
+            }
+            if cap_hit {
+                divergence_capped = true;
             }
             r
         };
@@ -3569,11 +3707,18 @@ pub fn health_check(
                 pass_uniforms.push(outcome.uniform);
                 completed += 1;
             }
-            Err(e) => pass_errors.push(format!("read pass {}: {}", i + 1, e)),
+            Err(e) => {
+                if !divergence_capped {
+                    pass_errors.push(format!("read pass {}: {}", i + 1, e));
+                }
+            }
         }
         done += 1;
         if let Some(ref mut f) = progress {
             f(done, total);
+        }
+        if divergence_capped {
+            break;
         }
     }
 
@@ -3600,6 +3745,13 @@ pub fn health_check(
         },
         pass_errors,
         reference.map(|r| r.to_vec()),
-        Vec::new(),
+        if divergence_capped {
+            vec![format!(
+                "divergence retention cap ({:.0} MB) exceeded — this chip is too unstable for exact analysis, so the remaining passes were skipped; treat it as unreadably unstable and reseat or replace it rather than trusting any read.",
+                budget.cap() as f64 / 1048576.0
+            )]
+        } else {
+            Vec::new()
+        },
     ))
 }

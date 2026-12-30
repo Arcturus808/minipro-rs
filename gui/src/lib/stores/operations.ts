@@ -1,4 +1,5 @@
-import { writable, derived } from "svelte/store";
+import { writable, derived, get } from "svelte/store";
+import { assessOperationCost, hasRuntimeDetectedCapacity, emmcCostMessage } from "../opCost";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { logs } from "./logs";
@@ -181,11 +182,60 @@ async function runOp<T>(
   }
 }
 
+// ── Large-operation cost guardrails ─────────────────────────────────────
+// Decision logic lives in ../opCost (pure, unit-tested); this is the
+// store-facing shell: read the selected device, assess, and gate behind
+// the confirmation dialog when the projected cost is large.
+export interface CostConfirm {
+  message: string;
+}
+export const pendingCostConfirm = writable<CostConfirm | null>(null);
+let _costResolver: ((ok: boolean) => void) | null = null;
+
+/** Called by the App-level dialog when the user confirms or cancels. */
+export function resolveCostConfirm(confirmed: boolean) {
+  if (_costResolver) {
+    _costResolver(confirmed);
+    _costResolver = null;
+  }
+  pendingCostConfirm.set(null);
+}
+
+/**
+ * Confirm before starting an operation whose projected cost is large.
+ * Resolves true immediately when under every threshold; otherwise shows
+ * the cost dialog and waits. `passes` is the read multiplicity (stability
+ * reads read the device several times).
+ */
+async function confirmLargeOperation(
+  operation: string,
+  passes: number,
+  memoryCritical: boolean,
+): Promise<boolean> {
+  const dev = get(selectedDevice);
+  const size = dev?.code_memory_size ?? 0;
+  // eMMC and any future runtime-sized parts: the database size is a
+  // placeholder and the real capacity is only detected inside the
+  // operation's transaction — too late for a numeric estimate. Every
+  // real part of that class is deep inside confirm territory, so gate
+  // unconditionally with an explanation rather than a projection.
+  const runtimeSized = dev != null && hasRuntimeDetectedCapacity(dev.protocol_id, size);
+  const message = runtimeSized
+    ? emmcCostMessage(operation)
+    : assessOperationCost(operation, size, passes, memoryCritical).message;
+  if (!runtimeSized && message == null) return true;
+  return new Promise<boolean>((resolve) => {
+    _costResolver = resolve;
+    pendingCostConfirm.set({ message: message ?? "" });
+  });
+}
+
 export async function doRead(path: string, options: OperationOptions = defaultOptions()) {
   // Prompt before overwriting pending edits (loadFile also checks, but
   // we check before the chip read so we don't waste time reading if cancelled)
   const confirmed = await confirmOverwriteEdits("read from chip");
   if (!confirmed) return;
+  if (!(await confirmLargeOperation("read", options.stability_check ? 5 : 1, true))) return;
   await runOp("Read", async () => {
     const result = await invoke("do_read", { path, options });
     // Load the resulting file into the hex viewer
@@ -198,6 +248,7 @@ export async function doReadToBuffer(options: OperationOptions = defaultOptions(
   // Prompt before overwriting pending edits
   const confirmed = await confirmOverwriteEdits("read from chip");
   if (!confirmed) return;
+  if (!(await confirmLargeOperation("read", options.stability_check ? 5 : 1, true))) return;
   return await runOp("Read", async () => {
     const result = await invoke<{ base64: string; stats: { bytes: number; crc32: number } }>("read_chip_to_bytes", { options });
     const bytes = base64ToUint8Array(result.base64);
@@ -240,6 +291,9 @@ export async function openFolder(path: string) {
 }
 
 export async function doWrite(path: string, options: OperationOptions = defaultOptions()) {
+  // Write transfers at least the file size and typically auto-verifies —
+  // device size is the honest proxy for cost.
+  if (!(await confirmLargeOperation("write", options.skip_verify ? 1 : 2, false))) return;
   await runOp("Write", async () => {
     const result = await invoke("do_write", { path, options });
     if (!options.skip_verify) {
@@ -250,6 +304,7 @@ export async function doWrite(path: string, options: OperationOptions = defaultO
 }
 
 export async function doWriteBytes(options: OperationOptions = defaultOptions()) {
+  if (!(await confirmLargeOperation("write", options.skip_verify ? 1 : 2, false))) return;
   await runOp("Write", async () => {
     const data = getHexData();
     if (!data) {
@@ -265,6 +320,7 @@ export async function doWriteBytes(options: OperationOptions = defaultOptions())
 }
 
 export async function doVerify(path: string, options: OperationOptions = defaultOptions()) {
+  if (!(await confirmLargeOperation("verify", 1, false))) return;
   await runOp("Verify", async () => {
     await invoke("do_verify", { path, options });
     deferLog("info", "Verify passed");

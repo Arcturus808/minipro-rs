@@ -324,6 +324,42 @@ gui/
 ```
 
 
+## Large-operation cost guardrails
+
+Operation launchers in `operations.ts` gate behind `confirmLargeOperation()`
+before starting: reads (memory-critical — the image lands in the hex viewer)
+and writes/verifies (time-only). Decision logic lives in `lib/opCost.ts` as
+pure functions (`assessOperationCost` plus the formatting helpers) with no
+Tauri/store dependencies so it stays unit-testable; `opCost.test.ts` pins
+the threshold behavior.
+
+- **Thresholds** — reads confirm at 128 MB+ of device capacity (the scale
+  the hex-viewer memory cost becomes machine-threatening: the pipeline
+  multiplies capacity roughly 3–5× system-wide — buffer, base64 IPC,
+  webview copies), and any operation type confirms when projected transfer
+  time passes five minutes. Stability reads count their pass multiplicity.
+- **Projection** — the throughput constant (0.7 MB/s, measured on a T48
+  reading SPI flash) is shared with the CLI's stderr notes and the core's
+  `ESTIMATED_TRANSFER_BYTES_PER_SEC`: conservative and universal by design,
+  since protocol transaction overhead dominates USB bandwidth everywhere.
+- **Runtime-sized devices (eMMC)** — protocol 0x31 carries a 512-byte
+  placeholder size in the database; the true capacity is detected from
+  EXT_CSD when the operation's transaction begins, too late for a numeric
+  pre-launch estimate. `hasRuntimeDetectedCapacity()` recognizes the
+  placeholder case and the gate fires unconditionally with an explanation
+  instead of a projection (every real eMMC part is deep inside confirm
+  territory). The CLI does not need this fallback — its warnings run after
+  `begin_transaction`, so capacity detection has already happened and the
+  numeric estimate is real.
+- **UX** — the confirmation is a hand-rolled modal in `App.svelte` driven by
+  the `pendingCostConfirm` store, following the `pendingEditsPrompt`
+  resolver pattern (store + module-level promise resolver +
+  `resolveCostConfirm`). The message names the concrete cost (memory range
+  and/or duration) and points at the CLI's `--offset`/`--length` partial
+  ranges as the practical tool for large devices until file-backed viewing
+  (direction 3) lands. Cancelling aborts the launch before any hardware
+  access; the operation never starts.
+
 ## Custom device entry editor
 
 `CustomChipEditor.svelte` is a modal owned by `DeviceSelector`, not a

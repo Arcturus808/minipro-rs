@@ -35,6 +35,31 @@ land is the sink's choice. Consequences visible at the CLI surface:
   suite plus sparse-machinery unit tests in `health.rs`). Pathological
   worst case — every block diverging in every pass — converges back to the
   old passes×capacity cost by construction; it is never worse.
+- **Divergence retention is capped** — the pathological case above is bounded
+  by a budget (`MINIPRO_DIVERGENCE_CAP_MB`, default 256 MiB; zero or negative
+  disables the cap for the pre-guardrail behavior). When retaining one more
+  divergent block would exceed the cap, the pass in progress is aborted and
+  no further passes start; the report and image are built from the completed
+  passes with a note that the chip is unreadably unstable and should be
+  reseated or replaced rather than trusted — exact majority voting has no
+  signal left to extract at that point anyway. Accounting is per-pass:
+  retention is validated against the cap as it accumulates but committed
+  only when the pass completes, so a pass failing partway (which drops its
+  retained blocks) never consumes budget for memory it no longer holds.
+
+## Operation cost warnings
+
+Reads, writes (including the auto-verify pass as a second pass), verifies,
+and multi-pass health checks print an informational stderr note when the
+projected transfer time exceeds two minutes. The projection uses a
+conservative measured throughput constant — 0.7 MB/s from a T48 reading
+SPI flash (`ESTIMATED_TRANSFER_BYTES_PER_SEC` in core); protocol
+transaction overhead dominates USB2 bulk bandwidth on every programmer
+family, so the constant is deliberately universal and
+order-of-magnitude, not per-device. The CLI never blocks scripting: the
+note is advisory only, printed before the operation's slow phase begins.
+The GUI uses the same projection for its launch-confirmation dialog
+(thresholds and UX differ — see GUI-INTERNALS).
 
 ## Partial-device ranges (`--offset` / `--length`)
 
