@@ -45,6 +45,8 @@
     type ConfigData,
     type OperationOptions,
     fuseElementSize,
+    pendingCostConfirm,
+    resolveCostConfirm,
   } from "./lib/stores/operations";
   import {
     NO_BASELINE,
@@ -138,6 +140,7 @@
   const driftBackdrop = backdropDismiss(() => resolveDrift("discard"));
   const mismatchBackdrop = backdropDismiss(() => (showMismatchModal = false));
   const defaultsConfirmBackdrop = backdropDismiss(() => (showDefaultsConfirm = false));
+  const costConfirmBackdrop = backdropDismiss(() => resolveCostConfirm(false));
   let configExpanded = $state(false);
   // SPI status register (25-series NOR): null = not read yet this session.
   let spiStatus = $state<number | null>(null);
@@ -2911,6 +2914,32 @@
       onread={doReadConfig}
       onloaddefaults={loadFactoryDefaults}
     />
+  {/if}
+
+  {#if $pendingCostConfirm}
+    <!-- svelte-ignore a11y_click_events_have_key_events,a11y_no_static_element_interactions -->
+    <div
+      style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; z-index: 50; background: rgba(0,0,0,0.4);"
+      onmousedown={costConfirmBackdrop.onmousedown}
+      onmouseup={costConfirmBackdrop.onmouseup}
+    >
+      <div style="background: var(--bg-color, #fff); color: var(--modal-text-color, #1a1a1a); border: 1px solid var(--modal-border-color, #ccc); border-radius: 6px; padding: 20px; box-shadow: 0 4px 16px rgba(0,0,0,0.2); min-width: 380px; max-width: 480px;">
+        <div style="font-size: 15px; font-weight: 600; margin-bottom: 14px;">Large Operation</div>
+        <div style="font-size: 12px; line-height: 1.5; margin-bottom: 14px;">
+          {$pendingCostConfirm.message}
+        </div>
+        <div style="display: flex; gap: 8px; justify-content: flex-end;">
+          <button
+            style="padding: 6px 14px; border: 1px solid #ccc; background: transparent; border-radius: 4px; cursor: pointer; font-size: 13px;"
+            onclick={() => resolveCostConfirm(false)}
+          >Cancel</button>
+          <button
+            style="padding: 6px 14px; border: none; background: var(--primary-500, #3b82f6); color: white; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: 600;"
+            onclick={() => resolveCostConfirm(true)}
+          >Proceed</button>
+        </div>
+      </div>
+    </div>
   {/if}
 
   {#if showDeviceSwitchConfirm}

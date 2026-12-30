@@ -71,6 +71,34 @@ fn parse_size(s: &str) -> Result<usize> {
     Ok(base * mult)
 }
 
+/// Print an informational note when an operation's projected transfer time
+/// is long enough that the user should know what they signed up for. CLI
+/// surface, so a note rather than an interactive confirmation — scripting
+/// must never block. The estimate uses the conservative universal
+/// throughput constant (measured on SPI flash; parallel parts are faster),
+/// so treat it as order-of-magnitude.
+fn warn_if_slow(size_bytes: usize, passes: u32, op: &str) {
+    use minipro_core::operations::{
+        estimate_transfer_seconds, format_duration_estimate, format_size_iec,
+    };
+    let total = size_bytes as u64 * passes.max(1) as u64;
+    let secs = estimate_transfer_seconds(total);
+    if secs >= 120 {
+        let pass_note = if passes > 1 {
+            format!(" ({} passes)", passes)
+        } else {
+            String::new()
+        };
+        eprintln!(
+            "Note: {} of {}{} will take {} at typical throughput.",
+            op,
+            format_size_iec(total),
+            pass_note,
+            format_duration_estimate(secs)
+        );
+    }
+}
+
 /// Resolve `--offset`/`--length` against the device (page) size into a
 /// byte range. Returns `None` when neither flag is given — the operation
 /// then covers the whole device exactly as before.
@@ -959,6 +987,10 @@ fn do_operations(
 
     // ── Health check (read-only stability test) ──────────────────────────────
     if let Some(passes) = cli.health_check {
+        if let Ok(device) = handle.device() {
+            let cs = handle.protocol.effective_code_size(device) as usize;
+            warn_if_slow(cs, passes, "health-check read");
+        }
         warn_volatile_sram(handle.device()?, "health check");
         let passes = (passes as usize).clamp(2, 64);
         const ID_RUNS: usize = 20;
@@ -1345,6 +1377,11 @@ fn do_operations(
                 }
             }
 
+            // Cost note before the slow part begins. The write transfers the
+            // file rounded to device transfer granularity, and auto-verify
+            // re-reads the same placement — two passes unless suppressed.
+            warn_if_slow(buf.len(), if cli.no_verify { 1 } else { 2 }, "write");
+
             // ── Protect off (before erase/write) ──────────────────────────────
             // T76 + off_protect_before: auto-unprotect regardless of -u flag.
             // The firmware needs this before erase for protected parallel-NOR.
@@ -1545,15 +1582,23 @@ fn do_operations(
                 )
                 .unwrap_or_else(|_| ProgressStyle::default_bar()),
             );
-            let range = {
+            let (range, dsize) = {
                 let dev = handle.device()?.clone();
                 let cs = handle.protocol.effective_code_size(&dev) as usize;
                 let dsize = match proto_page {
                     0x01 => dev.data_memory_size as usize,
                     _ => cs,
                 };
-                resolve_range(&cli.offset, &cli.length, dsize)?
+                (resolve_range(&cli.offset, &cli.length, dsize)?, dsize)
             };
+            warn_if_slow(
+                match &range {
+                    Some(r) => r.end - r.start,
+                    None => dsize,
+                },
+                1,
+                "read",
+            );
             let stats = read_chip(
                 handle,
                 path,
@@ -1596,15 +1641,24 @@ fn do_operations(
             ProgressStyle::with_template("Verifying [{bar:40}] {percent}%  {bytes}/{total_bytes}")
                 .unwrap_or_else(|_| ProgressStyle::default_bar()),
         );
-        let range = {
+        let (range, dsize) = {
             let dev = handle.device()?.clone();
             let cs = handle.protocol.effective_code_size(&dev) as usize;
             let dsize = match proto_page {
                 0x01 => dev.data_memory_size as usize,
                 _ => cs,
             };
-            resolve_range(&cli.offset, &cli.length, dsize)?
+            (resolve_range(&cli.offset, &cli.length, dsize)?, dsize)
         };
+        // Verify is a full device read of the covered range.
+        warn_if_slow(
+            match &range {
+                Some(r) => r.end - r.start,
+                None => dsize,
+            },
+            1,
+            "verify",
+        );
         verify_chip(
             handle,
             path,

@@ -25,6 +25,79 @@ pub struct RegionStat {
     pub unstable: usize,
 }
 
+/// Budget cap for sparse divergence retention in multi-pass reads.
+///
+/// Sparse retention is memory-flat only while divergence is sparse: a chip
+/// so flaky that most blocks diverge on most passes accumulates retention
+/// back toward passes×capacity — never worse than the pre-refactor dense
+/// design, but unbounded. The budget caps that growth: when retaining one
+/// more divergent block would exceed the cap, the pass in progress is
+/// aborted and no further passes are started. The operation still produces
+/// its report and image from the completed passes — the chip is unreadably
+/// unstable at that point by definition, so exact majority voting has no
+/// signal left to extract anyway, and stopping early saves the remaining
+/// pass time on a hopeless chip.
+pub struct DivergenceBudget {
+    cap: usize,
+    retained: usize,
+}
+
+impl DivergenceBudget {
+    /// Budget with an explicit byte cap.
+    pub fn new(cap: usize) -> Self {
+        Self { cap, retained: 0 }
+    }
+
+    /// Budget from the `MINIPRO_DIVERGENCE_CAP_MB` environment override,
+    /// defaulting to 256 MiB. A zero or negative value disables the cap
+    /// (unbounded retention — the pre-guardrail behavior).
+    pub fn from_env() -> Self {
+        let mb = std::env::var("MINIPRO_DIVERGENCE_CAP_MB")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(256);
+        if mb <= 0 {
+            Self::new(usize::MAX)
+        } else {
+            Self::new(mb as usize * 1024 * 1024)
+        }
+    }
+
+    /// Total bytes retained so far.
+    pub fn retained(&self) -> usize {
+        self.retained
+    }
+
+    /// The configured cap in bytes.
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+
+    /// Reserve `bytes` for another divergent block. Returns false — without
+    /// reserving — once the cap would be exceeded.
+    pub fn try_reserve(&mut self, bytes: usize) -> bool {
+        if self.retained.saturating_add(bytes) > self.cap {
+            return false;
+        }
+        self.retained += bytes;
+        true
+    }
+
+    /// Would `additional` more retained bytes fit under the cap? Pure check
+    /// — used with `commit` for per-pass accounting: a pass accumulates its
+    /// retention privately and commits only on completion, so a pass that
+    /// fails partway never consumes budget for memory it drops.
+    pub fn fits(&self, additional: usize) -> bool {
+        self.retained.saturating_add(additional) <= self.cap
+    }
+
+    /// Commit `bytes` of completed-pass retention. Pre-validated by `fits`
+    /// block-by-block during the pass, so this cannot exceed the cap.
+    pub fn commit(&mut self, bytes: usize) {
+        self.retained += bytes;
+    }
+}
+
 /// Overall health verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthVerdict {
@@ -1073,5 +1146,67 @@ mod tests {
         assert_eq!(r.verdict, HealthVerdict::Stable);
         assert_eq!(r.unstable_bytes, 0);
         assert!(r.consensus.is_none());
+    }
+    #[test]
+    fn divergence_budget_reserves_until_cap() {
+        let mut b = DivergenceBudget::new(1000);
+        assert!(b.try_reserve(400));
+        assert!(b.try_reserve(400));
+        assert_eq!(b.retained(), 800);
+        // 800 + 400 would exceed 1000 — refused, nothing reserved.
+        assert!(!b.try_reserve(400));
+        assert_eq!(b.retained(), 800);
+        // Exactly fitting the remainder is fine.
+        assert!(b.try_reserve(200));
+        assert_eq!(b.retained(), 1000);
+        assert!(!b.try_reserve(1));
+    }
+
+    #[test]
+    fn divergence_budget_exact_cap_boundary() {
+        let mut b = DivergenceBudget::new(64);
+        assert!(b.try_reserve(64));
+        assert!(!b.try_reserve(1));
+    }
+
+    #[test]
+    fn divergence_budget_fits_is_pure_and_commit_charges() {
+        // The per-pass pattern: fits() validates without reserving,
+        // commit() charges completed-pass retention afterwards.
+        let mut b = DivergenceBudget::new(1000);
+        assert!(b.fits(1000));
+        assert!(!b.fits(1001));
+        assert_eq!(b.retained(), 0); // fits reserved nothing
+        b.commit(600);
+        assert_eq!(b.retained(), 600);
+        assert!(b.fits(400));
+        assert!(!b.fits(401));
+        b.commit(400);
+        assert_eq!(b.retained(), 1000);
+        assert!(!b.fits(1));
+    }
+
+    #[test]
+    fn divergence_budget_uncommitted_pass_leaves_budget_untouched() {
+        // Simulates the dropped-pass case: fits-validated accumulation
+        // that never commits (pass failed partway) must not consume budget —
+        // the memory was dropped, so charging for it would be a leak.
+        let b = DivergenceBudget::new(100);
+        let mut pass_reserved = 0usize;
+        for _ in 0..3 {
+            assert!(b.fits(pass_reserved + 30));
+            pass_reserved += 30;
+        }
+        // Pass "fails" — no commit. Budget must still be empty.
+        assert_eq!(b.retained(), 0);
+        assert!(b.fits(100));
+    }
+
+    #[test]
+    fn divergence_budget_saturates_instead_of_overflowing() {
+        let mut b = DivergenceBudget::new(10);
+        // usize::MAX-sized reservation must not wrap around the cap check.
+        assert!(!b.try_reserve(usize::MAX));
+        assert_eq!(b.retained(), 0);
     }
 }
