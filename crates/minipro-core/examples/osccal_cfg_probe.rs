@@ -71,7 +71,7 @@ fn dump_response(label: &str, resp: &[u8]) {
     let data = &resp[8.min(resp.len())..];
     for i in 0..data.len() / 2 {
         let (lo, hi) = (data[i * 2], data[i * 2 + 1]);
-        if !(lo == 0xff && hi == 0x0f) && !(lo == 0xff && hi == 0xff) {
+        if !(lo == 0xff && (hi == 0x0f || hi == 0xff)) {
             nonblank.push((i, lo, hi));
         }
     }

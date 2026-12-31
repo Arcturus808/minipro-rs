@@ -26,16 +26,29 @@ use minipro_core::{
     find_device, find_device_any, list_devices, list_devices_for_model,
     operations::normalize_chip_id,
     operations::{
-        blank_check, check_chip_id, check_ovc, erase_chip, firmware_update, hardware_check,
-        health_check, logic_auto_find, logic_ic_test, pin_contact_check, read_chip,
-        read_chip_calibration, read_file, read_fuses, spi_autodetect_and_lookup, sram_test,
-        verify_chip, write_chip_bytes, write_fuses, FuseValue, SizeMismatch,
+        blank_check, check_chip_id, check_ovc, describe_backup_calibration, erase_chip,
+        firmware_update, hardware_check, health_check, logic_auto_find, logic_ic_test,
+        pin_contact_check, read_chip, read_chip_calibration, read_file, read_fuses,
+        spi_autodetect_and_lookup, sram_test, verify_chip, write_chip_bytes, write_fuses,
+        FuseValue, SizeMismatch,
     },
     DatabasePaths, MiniproHandle,
 };
 
 // Cli struct is shared with build.rs for shell completion generation.
 include!("cli.rs");
+
+/// Print the erase-time calibration recovery note when the erase returned
+/// backup bytes (baseline osccal_save PICs only).
+fn note_calibration_backup(backup: &[u8]) {
+    if backup.is_empty() {
+        return;
+    }
+    eprintln!(
+        "Note: backup factory calibration recovered before erase: {} — erase destroys the main calibration word irreversibly; record this constant, it cannot be rewritten with this software.",
+        describe_backup_calibration(backup)
+    );
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -1132,8 +1145,9 @@ fn do_operations(
                     .unwrap_or_else(|_| ProgressStyle::default_spinner()),
             );
             pb.enable_steady_tick(std::time::Duration::from_millis(80));
-            erase_chip(handle)?;
+            let backup = erase_chip(handle)?;
             pb.finish_with_message("Erasing... done.");
+            note_calibration_backup(&backup);
         } else {
             eprintln!("This chip does not support electrical erase (use UV light for UV EPROMs).");
         }
@@ -1425,8 +1439,9 @@ fn do_operations(
                             .unwrap_or_else(|_| ProgressStyle::default_spinner()),
                     );
                     pb.enable_steady_tick(std::time::Duration::from_millis(80));
-                    erase_chip(handle)?;
+                    let backup = erase_chip(handle)?;
                     pb.finish_with_message("Erasing... done.");
+                    note_calibration_backup(&backup);
                     // The firmware requires a transaction reset after erase before
                     // writing (same as the C reference: end_transaction then
                     // begin_transaction).

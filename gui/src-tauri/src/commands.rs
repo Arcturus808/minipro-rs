@@ -15,10 +15,11 @@ use minipro_core::{
     },
     device::{ChipType, Device, PackageDetails, ProgrammerModel, Voltages},
     operations::{
-        blank_check, check_chip_id, chip_id_info, erase_chip, firmware_update, hardware_check,
-        health_check, logic_auto_find, logic_ic_test, pin_check_gate_applies, pin_contact_check,
-        read_chip, read_chip_stable, read_file, spi_autodetect_and_lookup, sram_test, verify_chip,
-        verify_chip_bytes, write_chip, write_chip_bytes, write_file, OpStats, SizeMismatch,
+        blank_check, check_chip_id, chip_id_info, describe_backup_calibration, erase_chip,
+        firmware_update, hardware_check, health_check, logic_auto_find, logic_ic_test,
+        pin_check_gate_applies, pin_contact_check, read_chip, read_chip_stable, read_file,
+        spi_autodetect_and_lookup, sram_test, verify_chip, verify_chip_bytes, write_chip,
+        write_chip_bytes, write_file, OpStats, SizeMismatch,
     },
     MiniproHandle,
 };
@@ -2144,7 +2145,13 @@ pub async fn do_write(
             }
 
             if !options_clone.skip_erase {
-                erase_chip(&mut handle).map_err(|e| e.to_string())?;
+                let backup = erase_chip(&mut handle).map_err(|e| e.to_string())?;
+                if !backup.is_empty() {
+                    emit_log(&window_clone, "warn", &format!(
+                    "Backup factory calibration recovered before erase: {} — erase destroys the main calibration word irreversibly; record this constant, it cannot be rewritten with this software",
+                    describe_backup_calibration(&backup)
+                ));
+                }
                 handle.end_transaction().map_err(|e| e.to_string())?;
                 handle
                     .begin_transaction(device.clone())
@@ -2350,7 +2357,13 @@ pub async fn do_batch_write_chip(
                     "info",
                     &format!("Chip {}: erasing...", chipNumber),
                 );
-                erase_chip(&mut handle).map_err(|e| e.to_string())?;
+                let backup = erase_chip(&mut handle).map_err(|e| e.to_string())?;
+                if !backup.is_empty() {
+                    emit_log(&window_clone, "warn", &format!(
+                    "Backup factory calibration recovered before erase: {} — erase destroys the main calibration word irreversibly; record this constant, it cannot be rewritten with this software",
+                    describe_backup_calibration(&backup)
+                ));
+                }
                 handle.end_transaction().map_err(|e| e.to_string())?;
                 handle
                     .begin_transaction(device.clone())
@@ -2633,7 +2646,13 @@ pub async fn do_write_bytes(
             }
 
             if !options_clone.skip_erase {
-                erase_chip(&mut handle).map_err(|e| e.to_string())?;
+                let backup = erase_chip(&mut handle).map_err(|e| e.to_string())?;
+                if !backup.is_empty() {
+                    emit_log(&window_clone, "warn", &format!(
+                    "Backup factory calibration recovered before erase: {} — erase destroys the main calibration word irreversibly; record this constant, it cannot be rewritten with this software",
+                    describe_backup_calibration(&backup)
+                ));
+                }
                 handle.end_transaction().map_err(|e| e.to_string())?;
                 handle
                     .begin_transaction(device.clone())
@@ -2869,7 +2888,13 @@ pub async fn do_erase(
                 }
             }
 
-            erase_chip(&mut handle).map_err(|e| e.to_string())?;
+            let backup = erase_chip(&mut handle).map_err(|e| e.to_string())?;
+            if !backup.is_empty() {
+                emit_log(&window_clone, "warn", &format!(
+                    "Backup factory calibration recovered before erase: {} — erase destroys the main calibration word irreversibly; record this constant, it cannot be rewritten with this software",
+                    describe_backup_calibration(&backup)
+                ));
+            }
             Ok::<(), String>(())
         })();
 

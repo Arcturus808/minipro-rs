@@ -17,10 +17,10 @@ use minipro_core::device::{ChipType, ProgrammerInfo, ProgrammerModel};
 use minipro_core::error::MiniproError;
 use minipro_core::handle::MiniproHandle;
 use minipro_core::operations::{
-    blank_check, check_chip_id, chip_id_info, erase_chip, fuse_element_size,
-    pin_check_gate_applies, pin_contact_check, read_chip_buffer, read_fuses, spi_status_read,
-    spi_status_write, verify_chip, verify_chip_bytes, write_chip, write_chip_bytes, write_fuses,
-    SizeMismatch,
+    blank_check, check_chip_id, chip_id_info, describe_backup_calibration, erase_chip,
+    fuse_element_size, pin_check_gate_applies, pin_contact_check, read_chip_buffer, read_fuses,
+    spi_status_read, spi_status_write, verify_chip, verify_chip_bytes, write_chip,
+    write_chip_bytes, write_fuses, SizeMismatch,
 };
 
 use crate::events::{AppEvent, FuseRow, OpInput, OpKind, OpOptions, OpOutcome, SizeDiff};
@@ -335,7 +335,17 @@ fn run_in_transaction(
                     device.name
                 ));
             }
-            erase_chip(h).map_err(|e| e.to_string())?;
+            let backup = erase_chip(h).map_err(|e| e.to_string())?;
+            if !backup.is_empty() {
+                log(
+                    tx,
+                    log::Level::Warn,
+                    format!(
+                        "Backup factory calibration recovered before erase: {} — erase destroys the main calibration word irreversibly; record this constant, it cannot be rewritten with this software",
+                        describe_backup_calibration(&backup)
+                    ),
+                );
+            }
             Ok(OpOutcome::Erased)
         }
         OpKind::Blank => match blank_check(h) {
@@ -484,7 +494,17 @@ fn run_in_transaction(
             // can_erase like the CLI (UV EPROMs can't electrically erase).
             // The firmware requires a transaction reset after erase.
             if !o.skip_erase && device.flags.can_erase {
-                erase_chip(h).map_err(|e| e.to_string())?;
+                let backup = erase_chip(h).map_err(|e| e.to_string())?;
+                if !backup.is_empty() {
+                    log(
+                        tx,
+                        log::Level::Warn,
+                        format!(
+                            "Backup factory calibration recovered before erase: {} — record this constant; it cannot be rewritten with this software",
+                            describe_backup_calibration(&backup)
+                        ),
+                    );
+                }
                 h.end_transaction().map_err(|e| e.to_string())?;
                 h.begin_transaction(Arc::new(device.clone()))
                     .map_err(|e| e.to_string())?;

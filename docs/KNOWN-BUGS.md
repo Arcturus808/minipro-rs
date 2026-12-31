@@ -193,8 +193,67 @@ Consequences:
   behavior remains NSDSP's: read calibration before erase, restore
   after, never override hex-file-supplied data at that address.
 
+### The position-dependent erase hazard — the recovery read itself can destroy the backup (Round 2)
+
+Round 2 nearly shipped a self-defeating feature: the planned erase-time
+insurance read the backup *before* erasing — and hardware validation
+caught the insurance destroying the insured. After the first erase
+with the pre-read in place, the backup copy was gone (`ff 0f` where
+`66 0c` had read minutes earlier). Isolation experiments (probe:
+`crates/minipro-core/examples/erase_kill_probe.rs`) produced a clean,
+reproducible matrix on the T48 + PIC12F508:
+
+| Sequence (one session) | Backup fate |
+|---|---|
+| bare erase | survives |
+| `items_count=2` cfg read → erase | **destroyed** |
+| `items_count=1` cfg read → erase | survives |
+| items=2 read → user-memory read → erase | **destroyed** |
+| items=2 read → items=1 re-read → erase | **survives** |
+| items=2 read → end/begin transaction cycle → erase | **survives** |
+
+Mechanism: the erase command on these baseline PICs is
+**position-dependent** — it acts on configuration memory at the ICSP
+walk position the last config-space operation left behind. The
+fuse-read walk starts at the config word (0x3FF) and steps backward
+per item; `items_count=1` leaves the walk at 0x3FF (the config word —
+erased by any erase anyway, so harmless), while `items_count=2` ends
+at 0x3FE — the backup position itself — and the erase then wipes the
+backup. User-memory operations do not re-walk config space and cannot
+rescue the state; a stock `items_count=1` fuse read can, because the
+walk restarts at 0x3FF. This also explains why production erases were
+always safe historically: they ran in sessions whose last config
+access (if any) was the stock items=1 read — and why write flows never
+killed the backup despite erase coming first.
+
+**The fix**: `read_chip_calibration` ends with an `items_count=1`
+re-read chaser, so the hazardous walk position never survives the
+function that creates it — every caller is protected structurally,
+and the post-erase session state is bit-identical to historical
+production. Validated end-to-end: five consecutive production CLI
+erase cycles each recovered `MOVLW 0x66` correctly (each cycle's note
+proving the previous cycle's erase spared the backup), and a full
+write flow (erase with recovery inside, then patterned write)
+verified byte-perfect. **Never remove the chaser, and never perform
+an `items_count>=2` config read anywhere without one.**
+
+Two further facts fell out of the crisis:
+
+- **The backup copy is rewritable** through the stock fuse-write
+  machinery: a write with `items_count=2` lands bytes 2-3 at 0x3FE
+  exactly (probe: `backup_write_probe.rs`). This made the experiment
+  loop renewable — and means the backup can be restored to silicon,
+  not merely read. Not currently exposed as a feature (writing config
+  space beyond the config word is exactly as hazard-adjacent as
+  reading it; needs its own validation design), but recorded as a
+  proven capability.
+- The erase-time insurance design lesson generalizes: **any new
+  operation sequenced before an erase must be validated against the
+  erase itself on hardware** — operations can interact through
+  programmer/firmware state invisible to the host.
+
 **Status:** fixed 2026-12 — invented machinery removed, honest
-backup-recovery implemented. Validated on T48 + PIC12F508 only;
+backup-recovery implemented; Round 2 added erase-time automatic recovery logging protected by the position-hazard chaser. Validated on T48 + PIC12F508 only;
 other baseline families share Microchip's documented config topology
 but are not individually hardware-validated, and other programmer
 models (TL866A/II+/T56/T76) are unvalidated for the extended read.
