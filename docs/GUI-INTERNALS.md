@@ -1400,7 +1400,17 @@ plus user-fuse and calibration readouts — scrolls in the middle region, and
 in edit mode a non-scrolling footer carries Read Config from Chip beside
 Write Config to Chip (the quiet truth-refresh next to the consequential
 act — re-reading mid-edit is how the read-arrival resolution prompt is
-reached, so it must be as reachable as Write). Action controls are chrome,
+reached, so it must be as reachable as Write).
+
+The calibration readout is **not** chip memory content: for baseline
+osccal_save PICs it is the backup copy of the factory oscillator
+calibration recovered from configuration memory (the copy that survives
+bulk erase), decoded by the pure helpers in `gui/src/lib/calibration.ts`
+(MOVLW form / erased / unrecognized) with honest provenance labeling —
+including the explicit note that writing the main calibration word back
+is not currently possible. Devices without a recoverable backup
+(non-osccal_save, or the midrange pic_11 family) render no card at all.
+The full investigation behind this is in `docs/KNOWN-BUGS.md`. Action controls are chrome,
 not content: they never scroll. Reference mode has no footer because Write
 does not exist there and Read is already in the fixed CTA card. The lower
 surface's decoder region has no `max-h` cap of its own — the scroll region

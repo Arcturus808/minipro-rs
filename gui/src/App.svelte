@@ -11,6 +11,7 @@
   import { pickOpenFile, pickSaveFile } from "./lib/file-dialog";
   import { PIN_TEST_SUPPORTED, pinCheckModelOk, t76PinTestOk, hasPinMap } from "./lib/pinTest";
   import { backdropDismiss } from "./lib/backdropDismiss";
+  import { decodeBackupCalibration, describeBackupCalibration } from "./lib/calibration";
   import {
     initProgressListener,
     initLogListener,
@@ -2293,9 +2294,12 @@
                   </div>
                 {/if}
                 {#if (configData?.calibration.length ?? 0) > 0}
+                  {@const calib = decodeBackupCalibration(configData?.calibration ?? [])}
                   <div class="bg-surface-100-900 rounded-lg p-3 space-y-2">
-                    <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">Calibration Bytes</span>
+                    <span class="text-xs font-semibold opacity-70 uppercase tracking-wider">Factory Calibration — backup copy</span>
                     <div class="text-xs font-mono opacity-70">{configData?.calibration.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ')}</div>
+                    <div class="text-xs opacity-70">{describeBackupCalibration(calib)}</div>
+                    <div class="text-xs opacity-50">Recovered from configuration memory — survives chip erase. Writing the main calibration word back is not currently possible; treat erase as destructive to oscillator calibration.</div>
                   </div>
                 {/if}
               </div>

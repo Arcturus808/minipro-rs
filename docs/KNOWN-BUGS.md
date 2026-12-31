@@ -67,87 +67,139 @@ Firmware behavior, not a minipro-rs bug — but anyone diffing flash
 images across config changes will rediscover it the hard way without
 this note.
 
-## PIC OSCCAL calibration machinery is invented and reaches memory word 0, not the calibration word (documented, unfixed — repair endorsed as roadmap item)
+## PIC OSCCAL calibration — invented machinery removed; backup-recovery implemented from validated config-space reads (fixed)
 
 The `read_osccal`/`write_osccal` pair (introduced in a 2026-06 feature
-commit as "preserve OSCCAL calibration on PIC erase/write") has **no
+commit as "preserve OSCCAL calibration on PIC erase/write") had **no
 upstream counterpart**: upstream C minipro parses the `osccal_save`
 config attribute into dead data — nothing in upstream ever reads it.
-Proven by controlled experiment (T48 + factory PIC12F508, 2026-12): the
-bytes returned as "calibration" track memory word 0 exactly (word 0 =
-0x0a00 -> calibytes `00 0a`; word 0 = 0x0abc -> `bc 0a`; blank ->
-`ff 0f`). Consequences:
+Proven wrong by controlled experiment (T48 + factory PIC12F508,
+2026-12): the bytes returned as "calibration" tracked memory word 0
+exactly. The GUI config panel's CALIBRATION BYTES display therefore
+presented program memory content as if it were factory calibration
+data, and the erase-time save/restore round-trip preserved nothing
+real. **The invented machinery is removed**; what replaces it is
+described at the end of this entry after the investigation record.
 
-- The GUI config panel's **CALIBRATION BYTES display presents program
-  memory content as if it were factory calibration data** — a provenance
-  lie for any chip whose flash is programmed.
-- The erase/write-time OSCCAL save/restore round-trip reads and rewrites
-  the same wrong location, so it preserves nothing real.
+### What the memory-transfer path can and cannot do (hardware-proven, T48 + PIC12F508, 2026-12)
 
-**Catalog investigation (2026-12) — what the correct implementation must
-target.** Findings, all cross-checked against Microchip programming specs
-(DS41227D for 12F508/509, DS41236 for 12F629/675-class) and the XGecu
-support forum:
+Five rounds of wire-level experiments (probes committed as
+`crates/minipro-core/examples/osccal_*.rs` / `cfg_*.rs`) established:
+
+- **Reads beyond the declared memory map are non-deterministic noise.**
+  Re-beginning a transaction with `code_memory_size` inflated by one
+  word (so the firmware's own bounds include the OSCCAL word 0x1FF)
+  initially *appeared* to reach it — but two identical consecutive
+  sweeps within one transaction returned different data (`66 0c` at
+  word 511 in pass 0, nothing there plus splatter at 4+64k positions
+  in pass 1). Not memory content; firmware addressing noise.
+- **Writes beyond the declared map splatter.** Both isolated block
+  writes and full production-path images targeting word 511 produced
+  shifting 64-word-period aliasing patterns across low memory and
+  never landed cleanly. Positions 4+64k and 61/62+64k carried
+  fragments of the written data — classic address-decoding aliasing,
+  not storage.
+- **The production read/write/erase path within the declared map is
+  unaffected** — byte-perfect throughout every experiment, verified
+  blank after a final erase. The instability is strictly
+  out-of-design-bounds behavior; nothing validated is in question.
+- Whether bulk erase even destroys OSCCAL on this programmer could
+  not be settled either way — settling it requires a working write
+  primitive, which does not exist. Treat erase as destructive.
+- The raw `READ_CALIBRATION` firmware command (`0x16`) **is serviced**
+  on the T48 (no timeout) but returns stable bytes invariant to chip
+  content (`[16, 01, 30, 00]` on a chip whose OSCCAL word is erased) —
+  not evidence of a usable PIC OSCCAL path. Consistent with upstream,
+  where the command's only caller reads `num_calibytes` bytes, an
+  attribute that exists only on AVR schemas (the AVR signature-row
+  RC calibration byte) — for PIC devices upstream reads zero bytes,
+  and `T48_READ_CALIBRATION` is defined in `t48.c` yet never wired
+  into the T48 handler table.
+
+### The config-space breakthrough — backup OSCCAL is real, survives erase, and is readable
+
+Baseline PICs keep a **backup copy of the factory calibration in
+configuration memory** (word 0x3FE on the 12F508, adjacent to the
+config word at 0x3FF). Per the programming specs it survives bulk
+erase and is destroyed only when user-ID locations are erased. The
+fuse-read firmware command takes an `items_count` parameter and always
+returns a 64-byte response; the stock read uses count 1 (the config
+word) and discards everything past byte 2. Reading with larger counts
+walks further through config space. On the PIC12F508 (config schema
+pic_6), the walk runs **backward from the config word**:
+
+| Position | Config-space word | Content on the test chip |
+|---|---|---|
+| word[0] | 0x3FF config word | `ff 0f` (erased) — **write-tracking proven** |
+| word[1] | 0x3FE backup OSCCAL | `66 0c` = `MOVLW 0x66` — **the factory constant 0x66** |
+| word[2] | 0x3FD (unimplemented) | `26 0c` — silicon-driven but partially decoded |
+| word[3]+ | — | **firmware RAM leakage, not silicon** |
+
+Three independent proofs separate silicon from noise:
+
+1. **Write tracking**: writing the config word through the validated
+   config-write machinery makes word[0] follow exactly (`fb 0f`
+   written, `fb 0f` read back; restored to `ff 0f`).
+2. **No-chip collapse**: with the socket empty, words 0-2 collapse to
+   `00 00` (floating inputs) while the word[3]+ region persists
+   unchanged — it is firmware buffer content regardless of silicon.
+3. **Reinsertion**: silicon values return with the chip.
+
+The leakage region decodes as ASCII fragments (a date-like string
+`…6-0209:07`, an `RTEM…` fragment consistent with an RTEMS version
+string) — i.e. **extended fuse reads disclose uninitialized XGecu
+firmware RAM** beyond the third word. Harmless for us, mildly
+interesting for XGecu; do not read deeper than needed. The recovery
+read uses `items_count=2` — exactly enough for the backup word.
+
+Consequences:
+
+- **Recovery of the factory constant is always possible** for
+  baseline osccal_save devices whose user-ID memory was never
+  erased — even after the main OSCCAL word is long gone. This is
+  implemented as the honest replacement feature: the GUI config
+  panel and CLI `-c calibration` now show the backup copy with
+  correct provenance.
+- **Restoration remains unsolved**: the main OSCCAL word lives in
+  user flash (0x1FF on the 12F508), and the memory-transfer write
+  path provably cannot reach it (see above). Whether *any* write
+  path exists — XGecu forum claims Microchip forbids writing the
+  word through normal operations, and XGecu's own forum carries
+  casualty reports of chips detuned by erases in XGPro itself,
+  suggesting even the vendor software may not restore it — is a
+  question only XGPro USB captures can settle. A negative capture
+  result closes the question permanently.
+- The fuse-write command carries `code_memory_size - 0x38` with an
+  upstream comment of "firmware bug?" — the positioning math is
+  driven by that field in some hacky way. Untested; noted for the
+  capture investigation.
+
+### Catalog facts (unchanged, cross-checked against Microchip programming specs)
 
 - `osccal_save="1"` appears on exactly **12 config schema families**
-  (pic_1 through pic_8, pic_11, pic_15, pic_18, pic_27), covering the
-  baseline/early PICs: 10F200/202/204/206/220/222, 12F508/509/510/519/
-  629/675, 16F505/506/526/630/676 — the parts with factory-trimmed
-  internal oscillators.
-- **XGecu deliberately excludes exactly the OSCCAL word from the
-  database memory map.** Every osccal_save family's `code_memory_size`
-  is exactly one word short of the round flash size (510/1022/2046
-  bytes = 255/511/1023 words vs. real 256/512/1024-word flash). On the
-  12F508 the user flash is 512 words (0x000-0x1FF — marketing "768"
-  is the *byte* count, not words); the calibration MOVLW lives at the
-  last implemented word 0x1FF. XGecu forum admins confirm the last
-  word is deliberately reserved and not writable through normal
-  operations. This protects against accidental overwrite by image
-  writes — **but not against erase**.
-- **Bulk erase destroys OSCCAL.** The programming specs note it
-  explicitly and forum evidence corroborates: erasing a code-protected
-  12F629 wipes 0x3FF and "the chip can be thrown away" (calibration is
-  permanently lost). Erase operates on silicon, not on the declared
-  address map — so the memory-map exclusion does nothing to protect it.
-  This is exactly why XGPro implements read-save-restore around erase,
-  per XGecu admin statements.
-- The invented code's address computation (`code_memory_size /
-  word_size` = 511 for the 12F508) actually **yields the correct OSCCAL
-  word index** — word 511 (0x1FF) is exactly the first word beyond the
-  database memory map and exactly the calibration location. The failure
-  is purely in the transport: the firmware block-read path can't reach
-  beyond the declared memory map and wraps to word 0. Whether the
-  firmware can address that word at all (XGecu claims Microchip forbids
-  writing it through normal operations) is the open hardware question.
-- Midrange parts (12F629/675) add a second preservation dimension:
-  factory band-gap trim bits live in the erased config word, and the
-  calibration there is a RETLW rather than a MOVLW.
-- Baseline parts (12F508/509 class) keep a **backup OSCCAL copy in
-  configuration space** (0x3FE on the 12F508) that survives bulk erase
-  but is erased when user-ID locations are erased — a recovery source.
-- Reference correct behavior (NSDSP): read calibration before
-  programming/erase, restore after, **never override if the hex file
-  supplies its own data at that address**; refuse or warn when the
-  calibration word is missing.
-- Upstream's dedicated `READ_CALIBRATION` firmware command is **not**
-  the PIC OSCCAL path as shipped: its only caller reads
-  `num_calibytes` bytes, an attribute present only on AVR schemas
-  (the AVR signature-row RC byte), so for PIC devices upstream reads
-  zero bytes. But the command exists in every protocol family's
-  command set — including `T48_READ_CALIBRATION 0x16`, defined in
-  upstream's `t48.c` yet never wired into the T48 handler table —
-  so whether the firmware can service it for PICs is a hardware
-  experiment away, and the constant's presence in the T48 command
-  number space suggests XGPro uses it there.
+  covering baseline/early PICs. Eleven are baseline 12-bit families
+  sharing one config-space topology (backup OSCCAL immediately below
+  the config word): pic_1-pic_8 (10F200-222, 12F508/509/510/519),
+  pic_15 (16F506), pic_18 (16F505), pic_27 (16F526). **pic_11 is the
+  lone midrange outlier** (12F629/675, 16F630/676 — 14-bit core,
+  RETLW-form calibration, config space at 0x2000+ with band-gap trim
+  bits in the config word) and is excluded from the recovery feature
+  pending validation.
+- XGecu deliberately excludes exactly the OSCCAL word from every
+  osccal_save family's memory map (sizes 510/1022/2046 bytes = one
+  word short of round flash). This protects against accidental
+  overwrite by image writes but not against erase.
+- Midrange parts add band-gap trim loss on erase; reference correct
+  behavior remains NSDSP's: read calibration before erase, restore
+  after, never override hex-file-supplied data at that address.
 
-**Status:** documented 2026-12; repair endorsed as a ROADMAP item
-(proper OSCCAL preservation). The investigation reshapes the fix:
-removal alone would match upstream's (non-)behavior but strand a real
-silicon-preservation requirement that XGPro does implement. Do not
-"fix" the read path blindly — whether the T48 firmware can address the
-OSCCAL word at all must be established by hardware experiment first
-(see ROADMAP). Until then the machinery reads garbage and the GUI
-display remains misleading.
+**Status:** fixed 2026-12 — invented machinery removed, honest
+backup-recovery implemented. Validated on T48 + PIC12F508 only;
+other baseline families share Microchip's documented config topology
+but are not individually hardware-validated, and other programmer
+models (TL866A/II+/T56/T76) are unvalidated for the extended read.
+Do not reintroduce OSCCAL save/restore around erase without
+capture-derived evidence of a real write path.
 
 ## T48/XGPro erase rewrites AVR fuse bytes to factory values (hardware behavior, documented)
 
