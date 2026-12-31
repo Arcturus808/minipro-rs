@@ -1429,71 +1429,6 @@ pub fn blank_check(handle: &mut MiniproHandle) -> Result<()> {
     Ok(())
 }
 
-/// Read the OSCCAL calibration word from the last location of code memory.
-///
-/// For PIC microcontrollers with `osccal_save == 1`, the factory RC oscillator
-/// calibration value is stored in the last word of program memory.
-fn read_osccal(handle: &mut MiniproHandle) -> Result<Vec<u8>> {
-    use crate::device::ChipConfig;
-
-    let device = handle.device()?.clone();
-    let config = match device.config.as_ref() {
-        Some(ChipConfig::Mcu(fc)) => fc,
-        _ => return Ok(vec![]),
-    };
-    if config.osccal_save == 0 {
-        return Ok(vec![]);
-    }
-
-    let word_size = device.word_size();
-    let address = device.code_memory_size / word_size as u32;
-    let mut ds = DataSet {
-        data: vec![0u8; word_size],
-        address,
-        block_count: (word_size / 64) as u32,
-        page_type: 0x00,
-        init: true,
-        total_blocks: 1,
-    };
-    handle.protocol.read_block(&handle.usb, &device, &mut ds)?;
-    Ok(ds.data)
-}
-
-/// Write the OSCCAL calibration word to the last location of code memory.
-fn write_osccal(handle: &mut MiniproHandle, data: &[u8]) -> Result<()> {
-    use crate::device::ChipConfig;
-
-    let device = handle.device()?.clone();
-    let config = match device.config.as_ref() {
-        Some(ChipConfig::Mcu(fc)) => fc,
-        _ => return Ok(()),
-    };
-    if config.osccal_save == 0 {
-        return Ok(());
-    }
-
-    let word_size = device.word_size();
-    if data.len() != word_size {
-        return Err(MiniproError::Protocol(format!(
-            "OSCCAL word size mismatch: expected {} bytes, got {}",
-            word_size,
-            data.len()
-        )));
-    }
-
-    let address = device.code_memory_size / word_size as u32;
-    let ds = DataSet {
-        data: data.to_vec(),
-        address,
-        block_count: (word_size / 64) as u32,
-        page_type: 0x00,
-        init: true,
-        total_blocks: 1,
-    };
-    handle.protocol.write_block(&handle.usb, &device, &ds)?;
-    Ok(())
-}
-
 /// Erase the chip.
 ///
 /// Silently returns `Ok(())` if the device does not support electrical erase
@@ -1515,9 +1450,6 @@ pub fn erase_chip(handle: &mut MiniproHandle) -> Result<()> {
         return Ok(());
     }
 
-    // Save OSCCAL calibration word before erase
-    let osccal = read_osccal(handle)?;
-
     let num_fuses = device
         .config
         .as_ref()
@@ -1529,11 +1461,6 @@ pub fn erase_chip(handle: &mut MiniproHandle) -> Result<()> {
     handle
         .protocol
         .erase(&handle.usb, &device, num_fuses, device.chip_type == 0x03)?;
-
-    // Restore OSCCAL after erase
-    if !osccal.is_empty() {
-        write_osccal(handle, &osccal)?;
-    }
 
     Ok(())
 }
@@ -3122,11 +3049,56 @@ pub fn spi_status_write(handle: &mut MiniproHandle, value: u8) -> Result<Vec<u8>
 
 /// Read the chip's calibration bytes (OSCCAL word for PIC devices).
 ///
-/// For devices with `osccal_save == 1`, returns the calibration word bytes
-/// from the last location of code memory. For other devices, returns an empty
-/// vector.
+/// Config schema families sharing the validated baseline-PIC config-space
+/// topology: the backup OSCCAL copy sits immediately below the config word,
+/// and the firmware fuse-read walk reaches it at position 1. Validated on
+/// pic_6 (T48 + PIC12F508); the others share Microchip's documented baseline
+/// config layout but are not individually hardware-validated. pic_11
+/// (midrange 12F629/675 — 14-bit core, different config architecture) is
+/// deliberately excluded pending validation. See docs/KNOWN-BUGS.md.
+const BASELINE_OSCCAL_SCHEMAS: &[&str] = &[
+    "pic_1", "pic_2", "pic_3", "pic_4", "pic_5", "pic_6", "pic_7", "pic_8", "pic_15", "pic_18",
+    "pic_27",
+];
+
+/// Read the backup copy of the factory oscillator calibration constant from
+/// configuration memory (baseline osccal_save PICs only).
+///
+/// These devices keep a backup of the factory OSCCAL word in configuration
+/// memory immediately below the config word; unlike the main OSCCAL word in
+/// user flash, the backup survives bulk erase. The firmware fuse-read command
+/// walks backward through config space when `items_count` exceeds 1 — word 0
+/// is the config word, word 1 the backup — so reading two config words
+/// recovers it (validated end-to-end on T48 + PIC12F508, including write
+/// tracking, no-chip collapse, and reinsertion controls; see
+/// docs/KNOWN-BUGS.md).
+///
+/// Returns the backup word bytes (little-endian, device word size — e.g.
+/// `66 0c` = `MOVLW 0x66` on the PIC12F508), or an empty vector when the
+/// device carries no recoverable backup (non-osccal_save devices and the
+/// midrange pic_11 family). This is informational recovery only: writing the
+/// main OSCCAL word back is not possible through the memory-transfer path.
 pub fn read_chip_calibration(handle: &mut MiniproHandle) -> Result<Vec<u8>> {
-    read_osccal(handle)
+    use crate::device::ChipConfig;
+
+    let device = handle.device()?.clone();
+    let config = match device.config.as_ref() {
+        Some(ChipConfig::Mcu(fc)) => fc,
+        _ => return Ok(vec![]),
+    };
+    if config.osccal_save == 0 || !BASELINE_OSCCAL_SCHEMAS.contains(&config.name.as_str()) {
+        return Ok(vec![]);
+    }
+
+    // Two config-space words: word[0] is the config word itself, word[1] the
+    // backup OSCCAL. Exactly 2 — deeper positions leak firmware RAM.
+    let data = handle
+        .protocol
+        .read_fuses(&handle.usb, &device, MP_FUSE_CFG, 4, 2)?;
+    if data.len() < 4 {
+        return Ok(vec![]);
+    }
+    Ok(data[2..4].to_vec())
 }
 
 // ── Phase 4 operations ───────────────────────────────────────────────────────

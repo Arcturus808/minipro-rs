@@ -1560,12 +1560,14 @@ fn do_operations(
         } else if page == PageType::Calibration {
             let calib = read_chip_calibration(handle)?;
             if calib.is_empty() {
-                anyhow::bail!("this device does not have chip calibration data");
+                anyhow::bail!(
+                    "no backup calibration data recoverable for this device                      (baseline osccal_save PICs only; midrange 12F629/675 unsupported)"
+                );
             }
             std::fs::write(path, &calib)
                 .with_context(|| format!("cannot write calibration file {:?}", path))?;
             eprintln!(
-                "Calibration bytes saved to {:?}: {}",
+                "Backup factory calibration (config-memory copy, survives erase) saved to {:?}: {}",
                 path,
                 calib
                     .iter()

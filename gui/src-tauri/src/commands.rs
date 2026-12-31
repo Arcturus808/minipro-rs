@@ -4959,9 +4959,11 @@ pub async fn read_fuses(
                     .count();
                 let uid_item = minipro_core::operations::uid_element_size(dev);
 
-                // Read chip calibration bytes (OSCCAL word for PIC devices)
+                // Read the backup factory-calibration copy from config memory (baseline PICs).
+                // Non-fatal: this informational readout must not fail the whole config
+                // read on programmer models where the extended read is unvalidated.
                 let calibration = minipro_core::operations::read_chip_calibration(&mut handle)
-                    .map_err(|e| e.to_string())?;
+                    .unwrap_or_default();
 
                 Ok::<ConfigDataDto, String>(ConfigDataDto {
                     cfg_fuses: named
