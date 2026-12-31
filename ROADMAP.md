@@ -36,8 +36,8 @@ This is a living list of features and improvements planned for minipro-rs.
 - [x] **Version badge in app header** — shows `v{x.y.z}` next to MINIPRO-RS title, reading from package.json at build time.
 - [x] **Chip ID verification before operations** — automatic chip ID read and comparison before read/write/erase/verify. Fails with clear mismatch message. `-x` / `--skip-id` CLI flag to skip in read mode (rejected for write/erase, matching upstream); `-y` / `--continue-id` to warn but continue on mismatch; GUI "Chip ID check" checkbox to bypass.
 - [x] **No-chip-ID warning** — yellow banner in Read/Write/Verify panels when selected device lacks chip ID support, reminding user to verify correct chip insertion.
-- [x] **OSCCAL calibration preservation** — for PIC microcontrollers with `osccal_save=1` (e.g., PIC12F509, PIC12F683), the factory RC oscillator calibration word is automatically saved before erase and restored afterward.
-- [x] **Calibration page read** — CLI `-c calibration` now reads the chip's calibration bytes instead of erroring.
+- [x] **OSCCAL calibration preservation** — ~~for PIC microcontrollers with `osccal_save=1` (e.g., PIC12F509, PIC12F683), the factory RC oscillator calibration word is automatically saved before erase and restored afterward.~~ **CORRECTION (2026-12): this never worked.** The implementation reads memory word 0, not the OSCCAL word — proven by controlled experiment on a factory PIC12F508 (see KNOWN-BUGS). Nothing real is preserved; the save/restore round-trip is a no-op at best. Proper implementation is a Near-term roadmap item below.
+- [x] **Calibration page read** — ~~CLI `-c calibration` now reads the chip's calibration bytes instead of erroring.~~ **CORRECTION (2026-12):** it reads memory word 0 and presents it as calibration data — same defect as the entry above (see KNOWN-BUGS).
 - [x] **Persistent Config panel** — auto-populates fuse/lock fields from database defaults when a device is selected. Fields are editable immediately without requiring a chip read first. "Read Config from Chip" merges actual chip values into the panel.
 - [x] **Side-by-side fuse/lock layout** — Fuses and Lock Bits cards displayed horizontally next to each other in the Config panel.
 - [x] **Manufacturer column in search results** — each device search result shows the manufacturer name parsed from `infoic.xml`, making it easy to distinguish similar part numbers from different vendors.
@@ -99,6 +99,21 @@ This is a living list of features and improvements planned for minipro-rs.
   - **Deferred design fork — auto-read on entry:** reading config automatically when the panel opens is *not* free — entering programming mode drives VPP/reset sequences on many targets, and tab switches should be cheap. No piggybacking fuse reads onto chip-ID or any other operation: all chip transactions are independent, explicit user actions. Defensible variant: auto-read only when no valid baseline exists for the current device selection (one read per selection session, not per tab click). Decide with usage evidence; the uninitialized state with a prominent Read action is an honest state, not a failure.
   - **Verification:** vitest coverage of the state machine (provenance × seed dimensions, dirty derivation, revert-un-dirties, dirty-draft-read resolution, baseline invalidation on write failure, working-image survival); reference/edit mode rendering in both themes; documentation-vs-value positional discipline (defaults never in value positions); confirm-diff accuracy against hand-computed cases; strong-confirmation copy for the no-baseline path; write disabled in reference mode and when clean. Phase 2 hardware validation per family — drift detection (intentionally modify config between read and write), write-then-verify baseline update, locked-chip behavior including the erase path.
   - **Priority: high for the next cycle** — the headline feature replacing the interim informational mitigation; Phase 1a lands independently of 1b and Phase 2.
+
+- [ ] **Proper OSCCAL calibration preservation for baseline/early PICs** — implement what the vendor software does and upstream never finished
+  - **Background (catalog investigation 2026-12 — full detail in KNOWN-BUGS):** `osccal_save="1"` marks exactly 12 config schema families (pic_1–pic_8, pic_11, pic_15, pic_18, pic_27) covering the 10F200-222 / 12F508-519 / 12F629-675 / 16F505-676 parts — every PIC with a factory-trimmed internal RC oscillator. The calibration constant is measured per-die at the factory and stored in the last implemented flash word (a MOVLW on baseline parts, a RETLW on midrange 12F629/675); losing it permanently detunes the chip's oscillator — XGecu's forum carries the casualty reports ("the chip can be thrown away" after a protected-erase wipe). Three facts shape the design:
+    1. **XGecu deliberately excludes exactly that one word from every database memory map** (all osccal_save sizes are one word short of round flash: 510/1022/2046 bytes vs. 256/512/1024-word flash) — write-path protection, confirmed deliberate by XGecu admins. It does nothing for erase.
+    2. **Bulk erase destroys OSCCAL regardless** — erase operates on silicon, not on the declared address map (Microchip programming specs note it explicitly; forum casualties corroborate). This is why XGPro itself implements read-save-restore around erase, per XGecu admin statements — the feature is real, valued, and part of the vendor ecosystem's correct behavior.
+    3. **Upstream C minipro intended it but never implemented it** — it parses `osccal_save` into dead data. minipro-rs's 2026-06 machinery inherited the intent but targets a location the firmware read path cannot reach (out-of-database-map reads wrap to word 0 — proven experimentally), so nothing real is preserved today.
+  - **Open hardware question — gating experiment:** can the firmware address the PIC OSCCAL word at all? The word is outside the database-declared memory map, and XGecu claims Microchip forbids normal write access to it — yet XGPro demonstrably preserves it, so *some* firmware path exists. Leads, in order of promise:
+    1. **The dedicated firmware command `READ_CALIBRATION`.** Upstream wires it for TL866A (0x42), TL866II+ (64-byte command, len LE16 at msg[2]), T56 and T76 (both 0x16) — and minipro-rs already implements all four in the protocol layer. Caveat: upstream's only *caller* reads `num_calibytes` bytes, an attribute present **only on AVR schemas** — upstream's calibration path is the AVR signature-row RC byte read, and for PIC devices it reads zero bytes. Whether the firmware command itself can reach a PIC OSCCAL word is untested — but the firmware knows the device family from `begin_transaction`, so a PIC-aware firmware could service it. Telling detail: upstream's `t48.c` **defines** `T48_READ_CALIBRATION 0x16` (same command number as T56/T76) yet never wires it into the T48 handler table — the constant was clearly extracted from the T48 firmware or XGPro and left unwired, suggesting the T48 firmware implements it.
+    2. **A block read at the OSCCAL word index with adjusted size parameters** past the database-declared map — tests whether ordinary transfers can reach it.
+    3. **USB captures of XGPro** erasing/reading a 12F629 or 12F508 — settles definitively what the vendor software actually does.
+    First experiment: on the T48 + in-collection PIC12F508, send `READ_CALIBRATION` (0x16) directly and compare against the known word-0 content — if the response differs from word 0 and matches a plausible MOVLW (`0x0Cxx` pattern), the path exists.
+  - **Design once reachability is established** (NSDSP reference behavior): read calibration before erase/write, restore afterward; **never override a hex file that supplies its own data at the calibration address**; midrange parts additionally preserve band-gap trim bits living in the config word; baseline parts can fall back to the backup OSCCAL copy in configuration space (survives bulk erase). Warn when calibration is absent rather than silently writing nothing.
+  - **Also required regardless of reachability outcome:** the GUI CALIBRATION BYTES display must stop presenting memory word 0 as factory calibration data — either wire it to the real read once implemented, or remove the display as a provenance violation. The CLI `-c calibration` output has the same defect.
+  - **Verification:** hardware matrix on the in-collection PIC12F508 (baseline, MOVLW form) plus a 12F629 or 12F675 acquisition (midrange, RETLW + band-gap form — cheap and worth ordering alongside the eMMC parts): erase a chip with known calibration, confirm the value survives round-tripped; confirm hex-file-supplied calibration wins; confirm the backup-copy recovery path on baseline parts.
+  - **Priority: medium** — closes the last genuinely-open KNOWN-BUGS entry and removes an active provenance lie; all validation hardware except the midrange part is already in hand.
 
 - [x] **Config panel unread-state indication** — distinguish database defaults from live-read fuse values
   - **Motivation:** the GUI Config panel pre-populates fuse/lock fields with database `default_value`s when a device is selected or the Config operation is activated, and nothing visually distinguishes those defaults from live-read values. A user who opens Config, trusts the displayed values, edits one bit, and writes — writes the *defaults* for every other fuse, not the chip's actual state. This is the classic read-modify-write bricking vector — RSTDISBL, SPIEN, and DWEN are exactly the fuse bits that soft-brick AVRs for ISP access. Surfaced in the v0.16.0 screenshot session: a capture showed factory defaults while the TUI read the same chip's true state within the hour, initially suspected as a cross-frontend decode bug before the defaults-population path was found.
@@ -216,20 +231,20 @@ This is a living list of features and improvements planned for minipro-rs.
 
   | # | Item | Complexity | Status |
   |---|------|------------|--------|
-  | 1 | Algorithm XML parser | High | Pending |
-  | 2 | T56 firmware update (port from C) | Low | Pending |
-  | 3 | T56/T76 ZIF pin control + voltage | Medium | Pending |
-  | 4 | eMMC partition selection | Medium | Pending |
-  | 5 | T76 adapter ID validation | Medium | Pending |
-  | 6 | T76 OVC for NAND/eMMC | Low-Medium | Pending |
+  | 1 | Algorithm XML parser | High | Done — see detail below |
+  | 2 | T56 firmware update (port from C) | Low | Done — see detail below |
+  | 3 | T56/T76 ZIF pin control + voltage | Medium | Not applicable — investigated: C minipro never implemented these for T56/T76; the FPGA handles pin/voltage control internally |
+  | 4 | eMMC partition selection | Medium | Done — `T76_EMMC_PARTITION` env var |
+  | 5 | T76 adapter ID validation | Medium | Deferred — requires reverse-engineering the adapter-ID response format from XGPro captures; even upstream discards the response |
+  | 6 | T76 OVC for NAND/eMMC | Low-Medium | Done — repacked chip-parameter header |
   | 7 | Database refresh (V12.91 → V13.19) | Low | Done — `caa67ce` (+2,036 devices) |
-  | 8 | Parallel NOR programming | Unknown | Pending |
-  | 9 | VGA/HDMI investigation | Low | Pending |
+  | 8 | Parallel NOR programming | Unknown | Partial — READ/ERASE work, PROGRAM broken (see detail) |
+  | 9 | VGA/HDMI investigation | Low | Not applicable — zero type="8" entries exist in either database |
 
-  **Rationale:** Algorithm XML parser first (unblocks all T56/T76 FPGA ops).
-  T56 firmware update second (quick port, confidence builder). ZIF/voltage
-  third (other features depend on it). eMMC partitions fourth (well-specified
-  gap). Remaining items follow in decreasing impact.
+  **Rationale (original order of attack — items 1–4 and 6 are now done):**
+  the software-side gaps have largely closed; what remains open is mostly
+  hardware-validation work tracked in the eMMC matrix and the per-item
+  detail sections below.
 
   **Deferred (require hardware):**
   - Hardware validation of all T56/T76 chip classes — **shopping list**
