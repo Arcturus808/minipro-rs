@@ -86,7 +86,7 @@ A terminal UI (`minipro-tui`) is included — a ratatui-based three-pane interfa
 - **Bit-level fuse decoder**: each fuse/config byte is displayed as a grid of clickable bit cells (MSB→LSB) with named fields and descriptions. Click a bit to toggle it — hex value updates automatically. Covers all 18 AVR config variants (sourced from avr-libc and Microchip datasheets) and all database-referenced PIC config variants (PIC10F/PIC12F5 baseline 12-bit, PIC12F/PIC16F mid-range 14-bit, PIC16F baseline 12-bit, PIC18F 16-bit packed words, sourced from gputils and Microchip datasheets). Dangerous bits (RSTDISBL, SPIEN, JTAGEN, DWEN) are highlighted in red. A few PIC configs with database/datasheet mask discrepancies fall back to hex-only input — see [XGPro Database Discrepancies](docs/XGPRO-DATABASE-DISCREPANCIES.md)
 
 ![MINIPRO-RS GUI — Fuse Bit Decoder](docs/screenshots/minipro_rs_cnf_lt.png)
-- **OSCCAL calibration preservation**: for PIC microcontrollers with `osccal_save=1`, the factory RC oscillator calibration word is automatically saved before erase and restored afterward, preventing clock accuracy loss
+- **OSCCAL calibration preservation**: for PIC microcontrollers with `osccal_save=1`, the factory RC oscillator calibration word is automatically saved before erase and restored afterward, preventing clock accuracy loss — **known defective as of 2026-12**: the implementation reads memory word 0 rather than the OSCCAL word, so nothing real is preserved; proper implementation is tracked on the roadmap (see `docs/KNOWN-BUGS.md`)
 
 **Safety features:**
 - **Lock-bit protection safeguards**: warns before read/write when lock bits indicate protection is active
