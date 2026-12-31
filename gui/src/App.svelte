@@ -788,6 +788,23 @@
   // action for config edits (the spec deliberately rejects full undo/redo;
   // revert-to-baseline covers the need in a panel where sessions flip a
   // few bits). Deep copy: working and baseline must never share references.
+  async function saveCalibrationBackup() {
+    const bytes = configData?.calibration;
+    if (!bytes || bytes.length === 0) return;
+    const devName = ($selectedDevice?.name ?? "pic").replace(/[\/:*?"<>|@]/g, "_");
+    const path = await pickSaveFile("Save calibration backup", `${devName}-osccal-backup.bin`, [
+      { name: "Binary", extensions: ["bin"] },
+    ]);
+    if (!path) return;
+    try {
+      const base64 = btoa(String.fromCharCode(...bytes));
+      await invoke("save_bytes_to_file", { path, base64Data: base64 });
+      logs.info(`Calibration backup saved to ${path}`);
+    } catch (e) {
+      logs.error(`Failed to save calibration backup: ${e}`);
+    }
+  }
+
   function revertConfigChanges() {
     if (configBaseline.provenance !== "chip" || !configData) return;
     configData = {
@@ -2300,6 +2317,15 @@
                     <div class="text-xs font-mono opacity-70">{configData?.calibration.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ')}</div>
                     <div class="text-xs opacity-70">{describeBackupCalibration(calib)}</div>
                     <div class="text-xs opacity-50">Recovered from configuration memory — survives chip erase. Writing the main calibration word back is not currently possible; treat erase as destructive to oscillator calibration.</div>
+                    <div>
+                      <button
+                        class="btn text-xs px-2 py-1 preset-tonal"
+                        onclick={saveCalibrationBackup}
+                        title="Save the backup calibration bytes to a file (raw binary, same format as CLI -c calibration)"
+                      >
+                        Save backup…
+                      </button>
+                    </div>
                   </div>
                 {/if}
               </div>
@@ -2541,6 +2567,7 @@
           <li>For <b>AVR</b> chips: programmed = bit is 0 (active-low). The decoder shows "Programmed"/"Unprogrammed" labels.<br>For <b>PIC</b> and others: programmed = bit is 1. The decoder shows raw 1/0 values.</li>
           <li><b>AVR</b> fuse bytes are 8-bit. <b>PIC</b> config words vary by family: 12-bit (baseline PIC10F/PIC12F5/PIC16F), 14-bit (mid-range PIC12F/PIC16F), or 16-bit (PIC18F, packed as high:low byte).</li>
           <li>Before any read, the panel is a <b>reference</b>: the layout, bit names, and descriptions render with no values — factory defaults appear in tooltips only, never as values.<br><b>Read Config from Chip</b> establishes the chip baseline and enters edit mode. <b>Load factory defaults</b> explicitly seeds the template as working values (the factory-reset workflow).<br><b>Write Config to Chip</b> writes all fuses and lock bits — without a prior read it is an unconditional overwrite and the confirmation says so. Every write first re-reads the chip (aborting if it changed since the baseline) and verifies the result by read-back; the panel only ever trusts verified bytes.</li>
+<li>For <b>baseline PICs</b> (PIC10F2xx / PIC12F5xx / PIC16F5xx) a <b>factory calibration</b> card may appear: the backup copy of the oscillator calibration constant, recovered from configuration memory — where it survives chip erase. The main calibration word in program memory does <b>not</b>: erase destroys it irreversibly, and it cannot be rewritten with this software. Record the constant (Save backup on the card) before experimenting. The card shows the factory original — it cannot tell you whether the chip's active calibration word is currently intact.</li>
         </ul>
 
         <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px; opacity: 0.8;">Bit-Level Decoder</div>

@@ -38,8 +38,8 @@ describe("decodeBackupCalibration", () => {
 describe("describeBackupCalibration", () => {
   it("describes the movlw form with the constant", () => {
     const s = describeBackupCalibration(decodeBackupCalibration([0x66, 0x0c]));
-    expect(s).toContain("MOVLW 0x66");
-    expect(s).toContain("0x66");
+    expect(s).toContain("MOVLW instruction");
+    expect(s).toContain("constant 0x66");
   });
 
   it("describes the erased state honestly", () => {

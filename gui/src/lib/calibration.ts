@@ -50,7 +50,7 @@ function hex(n: number, width: number): string {
 export function describeBackupCalibration(info: CalibrationInfo): string {
   switch (info.kind) {
     case "movlw":
-      return `MOVLW 0x${hex(info.constant!, 2)} — factory constant 0x${hex(info.constant!, 2)}`;
+      return `MOVLW instruction — factory constant 0x${hex(info.constant!, 2)}`;
     case "erased":
       return "erased — the backup copy is gone (user-ID memory was erased)";
     default:

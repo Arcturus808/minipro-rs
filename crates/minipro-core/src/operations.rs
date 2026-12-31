@@ -1429,12 +1429,38 @@ pub fn blank_check(handle: &mut MiniproHandle) -> Result<()> {
     Ok(())
 }
 
+/// Describe backup factory-calibration bytes in human terms (baseline PIC
+/// MOVLW form). Shared by frontends for erase-time recovery notes and
+/// calibration displays.
+pub fn describe_backup_calibration(bytes: &[u8]) -> String {
+    let lo = u16::from(bytes.first().copied().unwrap_or(0xff));
+    let hi = u16::from(bytes.get(1).copied().unwrap_or(0xff));
+    let word = ((hi << 8) | lo) & 0xfff;
+    if word == 0xfff {
+        "erased — the backup copy is gone".to_string()
+    } else if (word & 0xf00) == 0xc00 {
+        format!("MOVLW 0x{:02X}", word & 0xff)
+    } else {
+        format!("unrecognized form (word 0x{word:03X}) — expected a baseline MOVLW")
+    }
+}
+
 /// Erase the chip.
 ///
-/// Silently returns `Ok(())` if the device does not support electrical erase
+/// Silently returns `Ok` if the device does not support electrical erase
 /// (`can_erase` is false, e.g. UV EPROMs). This matches upstream minipro's
 /// `erase_device()` which checks `device->flags.can_erase` before erasing.
-pub fn erase_chip(handle: &mut MiniproHandle) -> Result<()> {
+///
+/// Returns the backup factory-calibration bytes when the device is a
+/// baseline osccal_save PIC — read *before* erasing, because although the
+/// backup copy empirically survives bulk erase, an erase variant that
+/// touches user-ID memory would destroy it. Erase destroys the main OSCCAL
+/// word irreversibly regardless (silicon behavior, any programmer), so the
+/// recovered constant is the only calibration artifact that can ever exist
+/// for the chip — frontends should surface non-empty bytes to the user.
+/// Empty for other devices. The recovery read itself is non-fatal: it never
+/// blocks an erase.
+pub fn erase_chip(handle: &mut MiniproHandle) -> Result<Vec<u8>> {
     let device = handle.device()?.clone();
 
     if device.flags.custom_protocol {
@@ -1447,8 +1473,11 @@ pub fn erase_chip(handle: &mut MiniproHandle) -> Result<()> {
     // Not all chips can be erased (e.g. UV EPROMs require UV light, not
     // electrical erase).  Skip silently — matches upstream behavior.
     if !device.flags.can_erase {
-        return Ok(());
+        return Ok(vec![]);
     }
+
+    // Recover the backup calibration constant before erasing (non-fatal).
+    let backup = read_chip_calibration(handle).unwrap_or_default();
 
     let num_fuses = device
         .config
@@ -1462,7 +1491,7 @@ pub fn erase_chip(handle: &mut MiniproHandle) -> Result<()> {
         .protocol
         .erase(&handle.usb, &device, num_fuses, device.chip_type == 0x03)?;
 
-    Ok(())
+    Ok(backup)
 }
 
 /// Left-align a chip ID so the most-significant non-zero byte sits at bit 31.
@@ -3078,6 +3107,18 @@ const BASELINE_OSCCAL_SCHEMAS: &[&str] = &[
 /// device carries no recoverable backup (non-osccal_save devices and the
 /// midrange pic_11 family). This is informational recovery only: writing the
 /// main OSCCAL word back is not possible through the memory-transfer path.
+///
+/// POSITION-DEPENDENT ERASE HAZARD — read before modifying: the erase
+/// command on these devices acts on configuration memory at the ICSP walk
+/// position. An `items_count=2` config read leaves the walk at 0x3FE — the
+/// backup position itself — and a following erase then destroys the backup
+/// (validated experimentally on T48 + PIC12F508: items=2 read then erase
+/// kills the backup; bare erase and items=1 read then erase spare it).
+/// This function therefore ends with an `items_count=1` re-read that walks
+/// back to the config word, empirically defusing the hazard (validated:
+/// items=2 read, items=1 re-read, erase — backup survives). Never remove
+/// the chaser, and never perform an `items_count>=2` config read anywhere
+/// else without one.
 pub fn read_chip_calibration(handle: &mut MiniproHandle) -> Result<Vec<u8>> {
     use crate::device::ChipConfig;
 
@@ -3095,6 +3136,15 @@ pub fn read_chip_calibration(handle: &mut MiniproHandle) -> Result<Vec<u8>> {
     let data = handle
         .protocol
         .read_fuses(&handle.usb, &device, MP_FUSE_CFG, 4, 2)?;
+
+    // Chaser — see the position-dependent-erase hazard in the doc comment.
+    // Re-read the config word alone so the ICSP walk ends at 0x3FF instead
+    // of the backup position. Best-effort: a failure here means USB comms
+    // are broken anyway and no sensible operation can follow.
+    let _ = handle
+        .protocol
+        .read_fuses(&handle.usb, &device, MP_FUSE_CFG, 2, 1);
+
     if data.len() < 4 {
         return Ok(vec![]);
     }
